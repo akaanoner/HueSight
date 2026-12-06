@@ -64,6 +64,10 @@ js/artworks.js   built-in practice paintings (procedurally generated, no image f
 js/app.js        UI, artwork view, wheel, rounds, history
 ```
 
+## Support
+
+Huesight is free, with no ads or accounts. If it helps your art, you can support it on **[GitHub Sponsors](https://github.com/sponsors/akaanoner)** ♥
+
 ## Credits
 
 Made by **Ahmet Kaan Oner**
