@@ -61,3 +61,11 @@ js/color.js      color conversions, CIEDE2000, scoring
 js/artworks.js   built-in practice paintings (procedurally generated, no image files)
 js/app.js        UI, artwork view, wheel, rounds, history
 ```
+
+## Credits
+
+Made by **Ahmet Kaan Oner**
+
+- Website: https://www.ahmetkaanoner.me/
+- Instagram: https://www.instagram.com/akaanoner/
+- X: https://x.com/TheRealKaanOner

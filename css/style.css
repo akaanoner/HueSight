@@ -74,7 +74,7 @@ kbd {
 
 /* ---------- layout ---------- */
 .app {
-  height: calc(100% - 54px);
+  height: calc(100% - 54px - 34px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 72px minmax(420px, 600px);
   gap: 16px; padding: 16px;
@@ -359,3 +359,20 @@ kbd {
 .fmt-btn:hover { background: rgba(20,20,20,.9); }
 .sliders { flex: none; gap: 8px !important; }
 .slider-row label { font-size: 20px !important; }
+
+/* credits footer */
+.site-footer {
+  height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 0 20px; border-top: 1px solid var(--line); background: #1b1b1b; font-size: 12.5px; color: var(--muted);
+}
+.site-footer a { color: #d6d6d6; text-decoration: none; }
+.site-footer a:hover { color: #fff; }
+.credit a { font-weight: 600; color: var(--text); }
+.credit a:hover { color: var(--accent); }
+.footer-links { display: flex; gap: 16px; }
+.footer-links a { display: inline-flex; align-items: center; gap: 6px; }
+.footer-links svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 1100px) {
+  .site-footer { height: auto; flex-wrap: wrap; padding: 10px 16px; }
+  .footer-links { flex-wrap: wrap; gap: 12px; }
+}
