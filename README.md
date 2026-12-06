@@ -1,8 +1,10 @@
+<p align="center"><img src="icons/logo-large.png" alt="Huesight logo" width="220"></p>
+
 # Huesight
 
 A color-guessing trainer for artists. Pick a color from an artwork, find it on the color wheel, and see how close your eye got.
 
-**Try it online:** https://akaanoner.github.io/Huesight/
+**Try it online:** https://akaanoner.github.io/HueSight/
 
 ## Run it
 

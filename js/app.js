@@ -1205,7 +1205,7 @@
 
   /* ================= download / install ================= */
   // Set this once to your GitHub repo; the .zip and GitHub links are built from it.
-  const REPO = 'akaanoner/Huesight';
+  const REPO = 'akaanoner/HueSight';
   const BRANCH = 'main';
   const dl = { menu: $('dlMenu'), btn: $('dlBtn'), prompt: null };
   const repoKnown = !REPO.includes('OWNER');

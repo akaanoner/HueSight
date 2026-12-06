@@ -1,13 +1,13 @@
 /* Huesight service worker: makes the installed app work offline.
  * Bump VERSION whenever you change app files so installed copies update.
  */
-const VERSION = 'huesight-v4';
+const VERSION = 'huesight-v5';
 const FILES = [
   './', './index.html', './css/style.css',
   './js/color.js', './js/artworks.js', './js/app.js',
   './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
-  './icons/favicon.png', './icons/apple-touch-icon.png',
+  './icons/favicon.png', './icons/apple-touch-icon.png', './icons/logo.png', './icons/logo-large.png',
 ];
 
 self.addEventListener('install', (e) => {
