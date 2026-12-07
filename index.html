@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Huesight — train your eye for color</title>
   <meta name="description" content="Pick a color from an artwork, find it on the color wheel, and see how accurate your eye is.">
   <meta name="theme-color" content="#1b1b1b">
@@ -233,12 +233,18 @@
       <div class="modal-brand"><img src="icons/logo-large.png" alt="Huesight logo" width="120" height="53"><div><h2>Huesight</h2><p>Train your eye for color</p></div></div>
       <h2 class="modal-sub">How it works</h2>
       <ol>
-        <li>Pick a color from the artwork with the eyedropper (or press <kbd>R</kbd> for a random spot).</li>
-        <li>Find it on the picker. On the wheel, click for hue and saturation, then set brightness with the <b>B</b> slider. You can switch picker style (wheel, square, ring + square, ring + triangle) with the icons above the picker.</li>
-        <li>Lock in with <kbd>Enter</kbd>. Accuracy is based on CIEDE2000, a measure of how different two colors look to the human eye.</li>
+        <li>Pick a color from the artwork with the eyedropper<span class="mouse-only-inline"> (or press <kbd>R</kbd> for a random spot)</span><span class="touch-only-inline">: drag on it and lift your finger, or tap 🎲 for a random spot</span>.</li>
+        <li>Find it on the picker. On the wheel, <span class="mouse-only-inline">click</span><span class="touch-only-inline">tap</span> for hue and saturation, then set brightness with the <b>B</b> slider. You can switch picker style (wheel, square, ring + square, ring + triangle) with the icons above the picker.</li>
+        <li>Lock in with the main button<span class="mouse-only-inline"> or <kbd>Enter</kbd></span>. Accuracy is based on CIEDE2000, a measure of how different two colors look to the human eye.</li>
       </ol>
-      <h3>Shortcuts</h3>
-      <div class="keys">
+      <h3 class="touch-only">On a touchscreen</h3>
+      <div class="keys touch-only">
+        <span>Drag on the artwork, lift to pick</span><span>Two fingers: zoom and move</span>
+        <span>Tap the wheel to guess</span><span>Pinch the wheel to zoom in</span>
+        <span>🎲 button: random color</span><span>Main button: lock in / next</span>
+      </div>
+      <h3 class="mouse-only">Shortcuts</h3>
+      <div class="keys mouse-only">
         <span><kbd>I</kbd> Eyedropper</span><span><kbd>H</kbd> / hold <kbd>Space</kbd> Pan</span>
         <span><kbd>+</kbd> <kbd>−</kbd> Zoom artwork</span><span><kbd>0</kbd> Fit</span>
         <span><kbd>S</kbd> Sample size</span><span><kbd>G</kbd> Grayscale</span>

@@ -170,7 +170,7 @@
   const LOUPE_PX = 152, LOUPE_N = 13;
   loupeCanvas.width = loupeCanvas.height = LOUPE_PX * DPR();
 
-  function drawLoupe(sx, sy) {
+  function drawLoupe(sx, sy, touch) {
     if (!art.src || state.tool !== 'pick' || art.pan || state.space) { loupe.hidden = true; return; }
     const [ix, iy] = toImage(sx, sy);
     if (ix < 0 || iy < 0 || ix >= art.iw || iy >= art.ih) { loupe.hidden = true; return; }
@@ -203,41 +203,104 @@
     $('loupeSwatch').style.background = Color.css(avg);
 
     const W = 158, H = 190, gap = 26;
-    let left = sx + gap, top = sy - gap - H;
-    if (left + W > art.w - 6) left = sx - gap - W;
-    if (top < 6) top = sy + gap;
+    let left, top;
+    if (touch) { // keep it clear of the finger: centered above, or below if there's no room
+      left = clamp(sx - W / 2, 6, art.w - W - 6);
+      top = sy - H - 70;
+      if (top < 6) top = Math.min(sy + 70, art.h - H - 6);
+    } else {
+      left = sx + gap; top = sy - gap - H;
+      if (left + W > art.w - 6) left = sx - gap - W;
+      if (top < 6) top = sy + gap;
+    }
     loupe.style.left = left + 'px'; loupe.style.top = top + 'px';
   }
 
-  /* ----- pointer handling on artwork ----- */
+  /* ----- pointer handling on artwork -----
+   * Mouse: click picks; right/middle-drag, Space or the hand tool pans; scroll zooms.
+   * Touch/pen: drag to look through the loupe (shown above your finger), lift to pick.
+   *            Two fingers pinch to zoom and drag to pan.
+   */
+  const artPtrs = new Map();           // active touch/pen pointers
+  let pinch = null, touchPick = null;
+  const localXY = (e) => { const r = art.canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const pinchInfo = () => {
+    const [a, b] = [...artPtrs.values()];
+    return { cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2, d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 };
+  };
+
   art.canvas.addEventListener('pointerdown', (e) => {
-    const r = art.canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+    const [sx, sy] = localXY(e);
+    art.canvas.setPointerCapture(e.pointerId);
+    if (e.pointerType !== 'mouse') {
+      artPtrs.set(e.pointerId, [sx, sy]);
+      if (artPtrs.size === 2) {            // second finger: switch to pinch, cancel any pick
+        touchPick = null; art.pan = null; loupe.hidden = true;
+        pinch = pinchInfo();
+        e.preventDefault(); return;
+      }
+      if (artPtrs.size > 2) return;
+      if (state.tool === 'hand' || state.space) {
+        art.pan = { x: e.clientX, y: e.clientY }; panel.classList.add('panning');
+      } else if (state.tool === 'pick') {
+        touchPick = { x: sx, y: sy };
+        drawLoupe(sx, sy, true);
+      }
+      e.preventDefault(); return;
+    }
     const panning = e.button === 1 || e.button === 2 || state.tool === 'hand' || state.space;
     if (panning) {
       art.pan = { x: e.clientX, y: e.clientY };
       panel.classList.add('panning'); loupe.hidden = true;
-      art.canvas.setPointerCapture(e.pointerId);
       e.preventDefault();
       return;
     }
     if (e.button === 0 && state.tool === 'pick') pickAt(sx, sy, false);
   });
+
   art.canvas.addEventListener('pointermove', (e) => {
-    const r = art.canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
-    art.mouse = [sx, sy];
+    const [sx, sy] = localXY(e);
+    if (e.pointerType !== 'mouse' && artPtrs.has(e.pointerId)) {
+      artPtrs.set(e.pointerId, [sx, sy]);
+      if (pinch && artPtrs.size === 2) {
+        const now = pinchInfo();
+        art.view.x += now.cx - pinch.cx; art.view.y += now.cy - pinch.cy; // two-finger pan
+        zoomArtAt(now.cx, now.cy, now.d / pinch.d);                        // pinch zoom
+        pinch = now; art.fitted = false;
+        return;
+      }
+      if (touchPick) { touchPick = { x: sx, y: sy }; drawLoupe(sx, sy, true); return; }
+    }
+    art.mouse = e.pointerType === 'mouse' ? [sx, sy] : null;
     if (art.pan) {
       art.view.x += e.clientX - art.pan.x; art.view.y += e.clientY - art.pan.y;
       art.pan = { x: e.clientX, y: e.clientY }; art.fitted = false;
       drawArt();
       return;
     }
-    drawLoupe(sx, sy);
+    if (e.pointerType === 'mouse') drawLoupe(sx, sy);
     updateArtHud();
   });
-  const endPan = () => { art.pan = null; panel.classList.remove('panning'); };
-  art.canvas.addEventListener('pointerup', endPan);
-  art.canvas.addEventListener('pointercancel', endPan);
-  art.canvas.addEventListener('pointerleave', () => { loupe.hidden = true; art.mouse = null; updateArtHud(); });
+
+  function endArtPointer(e) {
+    if (e.pointerType !== 'mouse') {
+      const wasPicking = touchPick && artPtrs.size === 1 && e.type === 'pointerup';
+      artPtrs.delete(e.pointerId);
+      if (artPtrs.size < 2) pinch = null;
+      if (wasPicking) {
+        const { x, y } = touchPick;
+        touchPick = null; loupe.hidden = true;
+        if (pickAt(x, y, false)) revealWheelOnSmallScreens();
+      }
+      if (!artPtrs.size) { touchPick = null; loupe.hidden = true; }
+    }
+    art.pan = null; panel.classList.remove('panning');
+  }
+  art.canvas.addEventListener('pointerup', endArtPointer);
+  art.canvas.addEventListener('pointercancel', endArtPointer);
+  art.canvas.addEventListener('pointerleave', (e) => {
+    if (e.pointerType === 'mouse') { loupe.hidden = true; art.mouse = null; updateArtHud(); }
+  });
   art.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   art.canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -246,11 +309,20 @@
     drawLoupe(e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
 
+  /** On stacked (tablet portrait / phone) layouts, bring the picker into view after a pick. */
+  const stacked = () => matchMedia('(max-width: 1100px)').matches;
+  const isTouch = () => matchMedia('(pointer: coarse)').matches;
+  function revealWheelOnSmallScreens() {
+    if (!stacked()) return;
+    setTimeout(() => document.querySelector('.wheel-head').scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+  }
+
   function pickAt(sx, sy, random) {
     const [ix, iy] = toImage(sx, sy);
     const rgb = sampleAt(ix, iy, state.sample);
-    if (!rgb) return;
+    if (!rgb) return false;
     setTarget(rgb, Math.floor(ix), Math.floor(iy), random);
+    return true;
   }
 
   function randomTarget() {
@@ -370,7 +442,7 @@
   $('sampleBtn').onclick = cycleSample;
   $('grayBtn').onclick = toggleGray;
   $('isolateBtn').onclick = toggleIsolate;
-  $('randomBtn').onclick = randomTarget;
+  $('randomBtn').onclick = () => { randomTarget(); revealWheelOnSmallScreens(); };
   $('uploadBtn').onclick = () => $('fileInput').click();
 
   function cycleSample() {
@@ -578,9 +650,22 @@
     setGuess({ h, s: Math.min(1, s) });
   }
 
+  const wheelPtrs = new Map();
+  let wheelPinch = null;
+  const wheelPinchInfo = () => {
+    const [a, b] = [...wheelPtrs.values()];
+    return { cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2, d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 };
+  };
   wheel.canvas.addEventListener('pointerdown', (e) => {
     const r = wheel.canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
     wheel.canvas.setPointerCapture(e.pointerId);
+    if (e.pointerType !== 'mouse') {
+      wheelPtrs.set(e.pointerId, [sx, sy]);
+      if (wheelPtrs.size === 2 && state.picker === 'wheel') {
+        wheel.drag = null; wheelPinch = wheelPinchInfo(); e.preventDefault(); return;
+      }
+      if (wheelPtrs.size > 1) return;
+    }
     if (state.picker !== 'wheel') {
       if (e.button !== 0) return;
       if (!state.target) { setStatus('Pick a color from the artwork first.', true); return; }
@@ -605,8 +690,16 @@
   });
   wheel.canvas.addEventListener('pointermove', (e) => {
     const r = wheel.canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+    if (wheelPtrs.has(e.pointerId)) wheelPtrs.set(e.pointerId, [sx, sy]);
+    if (wheelPinch && wheelPtrs.size === 2) {
+      const now = wheelPinchInfo(), k = 1 / (wR() * wheel.zoom);
+      wheel.cx -= (now.cx - wheelPinch.cx) * k; wheel.cy -= (now.cy - wheelPinch.cy) * k;
+      zoomWheelAt(now.cx, now.cy, now.d / wheelPinch.d);
+      wheelPinch = now;
+      return;
+    }
     if (state.picker !== 'wheel') {
-      shapeHud(sx, sy);
+      if (e.pointerType === 'mouse') shapeHud(sx, sy);
       if (wheel.drag && wheel.drag.mode === 'shape') applyZone(wheel.drag.zone, sx, sy);
       return;
     }
@@ -629,7 +722,11 @@
     const sw = concealed() ? '' : `<i style="background:${Color.css(Color.hsvToRgb(h, s, state.guess.v))}"></i>`;
     hud.innerHTML = `${sw}H ${h.toFixed(dec)}°  ·  S ${(s * 100).toFixed(dec)}%`;
   }
-  const endWheelDrag = () => { wheel.drag = null; wheel.canvas.classList.remove('panning'); };
+  const endWheelDrag = (e) => {
+    wheelPtrs.delete(e.pointerId);
+    if (wheelPtrs.size < 2) wheelPinch = null;
+    wheel.drag = null; wheel.canvas.classList.remove('panning');
+  };
   wheel.canvas.addEventListener('pointerup', endWheelDrag);
   wheel.canvas.addEventListener('pointercancel', endWheelDrag);
   wheel.canvas.addEventListener('pointerleave', () => { $('wheelHud').innerHTML = ''; });
@@ -1012,13 +1109,14 @@
     let icon, label, hint, cls, enabled;
     if (!state.target) {
       icon = ICONS.drop; label = 'Step 1 · Pick a color'; cls = 'waiting'; enabled = false;
-      hint = art.src ? 'Click the artwork with the eyedropper, or press R' : 'Load an artwork to begin';
+      hint = !art.src ? 'Load an artwork to begin'
+        : isTouch() ? 'Drag on the artwork and lift to pick, or tap the dice' : 'Click the artwork with the eyedropper, or press R';
     } else if (state.revealed) {
       icon = ICONS.next; label = 'Next color'; cls = 'next'; enabled = true;
       hint = state.target.random ? 'Another random spot · or pick one yourself' : 'Or pick a new color from the artwork';
     } else if (!state.hasGuess) {
       icon = ICONS.aim; label = `Step 2 · Find it on the ${where}`; cls = 'waiting'; enabled = false;
-      hint = state.picker === 'wheel' ? 'Click the wheel, then set brightness with B' : 'Pick the hue, then the shade inside';
+      hint = state.picker === 'wheel' ? (isTouch() ? 'Tap the wheel, then set brightness with B · pinch to zoom' : 'Click the wheel, then set brightness with B') : 'Pick the hue, then the shade inside';
     } else {
       icon = ICONS.lock; label = 'Step 3 · Lock in guess'; cls = 'ready'; enabled = true;
       hint = 'Reveals the real color and your accuracy';
@@ -1099,7 +1197,7 @@
 
   function renderHistory() {
     const H = state.history, N = 12, strip = $('historyStrip');
-    const recent = H.slice(-N);
+    const recent = H.slice(-N).reverse(); // newest first
     let html = '';
     for (let i = 0; i < N; i++) {
       const h = recent[i];

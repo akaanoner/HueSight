@@ -1,7 +1,7 @@
 /* Huesight service worker: makes the installed app work offline.
  * Bump VERSION whenever you change app files so installed copies update.
  */
-const VERSION = 'huesight-v6';
+const VERSION = 'huesight-v7';
 const FILES = [
   './', './index.html', './css/style.css',
   './js/color.js', './js/artworks.js', './js/app.js',
