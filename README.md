@@ -62,7 +62,18 @@ css/style.css
 js/color.js      color conversions, CIEDE2000, scoring
 js/artworks.js   built-in practice paintings (procedurally generated, no image files)
 js/app.js        UI, artwork view, wheel, rounds, history
+js/paint.js       Mix it: palettes, pigment mixing and best-recipe search
+js/vendor/spectral.js   Kubelka–Munk mixing library (MIT, unmodified)
 ```
+
+## What Huesight trains, and what it doesn't
+
+- **Trains:** judging the hue, value, saturation and temperature of colors in context, and (in **Mix it** mode) predicting what paint mixes will give. Your score measures your judgment on *that* screen: the target and your answer are drawn by the same display, so most display error affects both equally. Rounds are tagged per display, so a laptop's scores don't mix with a calibrated monitor's.
+- **Doesn't replace:** physical color matching, print proofing, a calibrated workflow (calibrated monitor plus viewing booth) or a medical color-vision test. Mix it uses a paint *simulation*, not measured paint from a specific brand.
+
+## Mix it (paint mode)
+
+Instead of finding the target on a picker, you mix it from a limited palette: Zorn, modern primaries, split primary or earth colors. Add paint in whole parts (or ½ parts with the **½ steps** toggle); the mix uses Kubelka–Munk pigment mixing via [spectral.js](https://github.com/rvanwijnen/spectral.js) (MIT), so blue and yellow make green the way paint does. After you lock in, Huesight shows the **best recipe that palette can make**, or tells you when a color is simply out of the palette's reach.
 
 ## Color pipeline
 

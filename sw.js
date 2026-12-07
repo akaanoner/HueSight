@@ -1,10 +1,10 @@
 /* Huesight service worker: makes the installed app work offline.
  * Bump VERSION whenever you change app files so installed copies update.
  */
-const VERSION = 'huesight-v9';
+const VERSION = 'huesight-v10';
 const FILES = [
   './', './index.html', './css/style.css',
-  './js/color.js', './js/artworks.js', './js/app.js',
+  './js/color.js', './js/vendor/spectral.js', './js/paint.js', './js/artworks.js', './js/app.js',
   './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
   './icons/favicon.png', './icons/apple-touch-icon.png', './icons/logo.png', './icons/logo-large.png',

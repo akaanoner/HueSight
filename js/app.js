@@ -25,6 +25,8 @@
     dither: true,           // dither gradients on 8-bit canvases to avoid banding
     surround: 'checker',    // artwork background: 'checker' | 'dark' | 'gray' | 'white'
     habitHints: true,       // remind you of your habits while you guess
+    statsScope: 'display',  // stats & habits for 'display' (this screen) or 'all'
+    displayNames: {},       // DISPLAY_ID -> name you gave it
   };
   const settings = Object.assign({}, DEFAULT_SETTINGS, (() => {
     try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch (e) { return {}; }
@@ -56,6 +58,11 @@
     return caps;
   }
   const CAPS = detectCaps();
+  /** Rounds are tagged with the display they were played on, so scores from different screens don't mix. */
+  const DISPLAY_ID = (() => {
+    const w = Math.max(screen.width, screen.height), h = Math.min(screen.width, screen.height); // orientation-proof
+    return `${CAPS.gamut}|${w}x${h}|${(window.devicePixelRatio || 1).toFixed(2)}`;
+  })();
   const P3_OK = CAPS.p3Canvas && CAPS.cssP3;
   const SPACE = (settings.space === 'auto' ? (CAPS.gamut !== 'srgb' && P3_OK) : (settings.space === 'display-p3' && P3_OK)) ? 'display-p3' : 'srgb';
   const F16 = !!settings.highBit && CAPS.f16Canvas && CAPS.f16ImageData;
@@ -104,6 +111,11 @@
     shade: false,
     format: 'HEX',
     picker: 'wheel',
+    mode: 'picker',         // 'picker' (find it) | 'paint' (mix it)
+    paletteId: 'zorn',
+    parts: {},              // paletteId -> parts per paint
+    mixRgb: null,           // current mix in the working space
+    recipe: null,           // best recipe for the revealed target
     artId: null,
     target: null,          // {rgb, hsv, lab, px, py, n, random}
     guess: { h: 0, s: 0.5, v: 0.75 },
@@ -124,18 +136,20 @@
           return { ...h, t: h.t.map((x) => x / 255), g: h.g.map((x) => x / 255), space: 'srgb' };
         }
         return h;
-      });
+      }).map((h) => (h && !h.disp ? { ...h, disp: DISPLAY_ID } : h)); // older rounds: assume this display
       if (s.v === 2 && typeof s.blind === 'boolean') state.blind = s.blind; // Blind is off by default from v2
       if (typeof s.shade === 'boolean') state.shade = s.shade;
       if (FORMATS.includes(s.format)) state.format = s.format;
       if (SAMPLE_SIZES.includes(s.sample)) state.sample = s.sample;
       if (PICKERS.includes(s.picker)) state.picker = s.picker;
+      if (s.mode === 'paint' || s.mode === 'picker') state.mode = s.mode;
+      if (typeof s.paletteId === 'string') state.paletteId = s.paletteId;
     } catch (e) { /* storage unavailable */ }
   }
   function save() {
     try {
       localStorage.setItem(STORE, JSON.stringify({
-        v: 2, history: state.history.slice(-300), blind: state.blind, shade: state.shade, format: state.format, sample: state.sample, picker: state.picker,
+        v: 2, history: state.history.slice(-300), blind: state.blind, shade: state.shade, format: state.format, sample: state.sample, picker: state.picker, mode: state.mode, paletteId: state.paletteId,
       }));
     } catch (e) { /* ignore */ }
   }
@@ -431,7 +445,8 @@
 
   function setTarget(rgb, px, py, random) {
     state.target = { ...Color.describe(rgb), hsv: Color.rgbToHsv(...rgb), px, py, n: state.sample, random };
-    state.revealed = false; state.result = null; state.hasGuess = false;
+    state.revealed = false; state.result = null; state.hasGuess = false; state.recipe = null;
+    if (state.mode === 'paint') resetParts();
     $('status').hidden = true;
     drawArt();
     updateAll();
@@ -439,7 +454,8 @@
   }
 
   function clearTarget() {
-    state.target = null; state.revealed = false; state.result = null; state.hasGuess = false;
+    state.target = null; state.revealed = false; state.result = null; state.hasGuess = false; state.recipe = null;
+    if (state.mode === 'paint') resetParts();
     drawArt(); updateAll(); scheduleWheel(true);
   }
 
@@ -615,7 +631,7 @@
   const screenToWheel = (sx, sy) => [(sx - wheel.size / 2) / (wR() * wheel.zoom) + wheel.cx, (sy - wheel.size / 2) / (wR() * wheel.zoom) + wheel.cy];
   const hsToWheel = (h, s) => { const a = (h * Math.PI) / 180; return [s * Math.sin(a), -s * Math.cos(a)]; };
   const wheelToHs = (wx, wy) => { let h = (Math.atan2(wx, -wy) * 180) / Math.PI; if (h < 0) h += 360; return [h, Math.hypot(wx, wy)]; };
-  const concealed = () => state.blind && !state.revealed;
+  const concealed = () => state.blind && !state.revealed && state.mode !== 'paint';
 
   function resizeWheel() {
     const r = wrap.getBoundingClientRect();
@@ -1189,7 +1205,9 @@
   }
 
   /** Your answer as a color: HSB → RGB in the working space, rounded to the chosen bit depth. */
-  const guessRgb = (g = state.guess) => Color.quantize(Color.hsvToRgb(g.h, g.s, g.v), +settings.precision || 0);
+  const guessRgb = (g = state.guess) => (state.mode === 'paint' && g === state.guess
+    ? (state.mixRgb || [0, 0, 0]).slice()
+    : Color.quantize(Color.hsvToRgb(g.h, g.s, g.v), +settings.precision || 0));
   /** Marks colors that only exist on wide-gamut screens. */
   const beyondSrgb = (rgb) => SPACE === 'display-p3' && !Color.inGamut(Color.convert(rgb, 'display-p3', 'srgb'), 0.01);
 
@@ -1207,7 +1225,7 @@
     mg.classList.toggle('hidden-guess', !!t && hide);
     mg.style.background = showGuess ? Color.css(grgb) : '';
     setInk(mg, showGuess && grgb);
-    $('matchGuessVal').textContent = !t ? '' : hide ? 'Hidden (Blind mode)' : !state.hasGuess ? 'Click the wheel' : Color.format(grgb, state.format) + (beyondSrgb(grgb) ? ' · beyond sRGB' : '');
+    $('matchGuessVal').textContent = !t ? '' : hide ? 'Hidden (Blind mode)' : !state.hasGuess ? (state.mode === 'paint' ? 'Add paint' : 'Click the wheel') : Color.format(grgb, state.format) + (beyondSrgb(grgb) ? ' · beyond sRGB' : '');
   }
   /** Pick black or white label text so it stays readable on any swatch. */
   function setInk(el, rgb) {
@@ -1231,11 +1249,13 @@
     state.history.push({
       t: t.rgb.map(r6), g: grgb.map(r6), space: SPACE, metric, strictness, acc: +acc.toFixed(1), dE: +dE.toFixed(3),
       dh: +state.result.dh.toFixed(1), ds: +state.result.ds.toFixed(3), dv: +state.result.dv.toFixed(3),
-      ts: t.hsv.s, art: state.artId, at: Date.now(),
+      ts: t.hsv.s, art: state.artId, at: Date.now(), disp: DISPLAY_ID, mode: state.mode,
+      ...(state.mode === 'paint' ? { palette: state.paletteId, parts: currentParts().slice() } : {}),
     });
     save();
     updateAll();
     scheduleWheel(true);
+    if (state.mode === 'paint') computeRecipe();
   }
 
   function next() {
@@ -1282,13 +1302,16 @@
     } else if (state.revealed) {
       icon = ICONS.next; label = 'Next color'; cls = 'next'; enabled = true;
       hint = state.target.random ? 'Another random spot · or pick one yourself' : 'Or pick a new color from the artwork';
+    } else if (!state.hasGuess && state.mode === 'paint') {
+      icon = ICONS.aim; label = 'Step 2 · Mix it'; cls = 'waiting'; enabled = false;
+      hint = 'Add paint with + until your mix matches the target';
     } else if (!state.hasGuess) {
       icon = ICONS.aim; label = `Step 2 · Find it on the ${where}`; cls = 'waiting'; enabled = false;
       hint = state.picker === 'wheel' ? (isTouch() ? 'Tap the wheel, then set brightness with B · pinch to zoom' : 'Click the wheel, then set brightness with B') : 'Pick the hue, then the shade inside';
     } else {
-      icon = ICONS.lock; label = 'Step 3 · Lock in guess'; cls = 'ready'; enabled = true;
-      hint = 'Reveals the real color and your accuracy';
-      const habits = settings.habitHints ? findHabits(state.history).slice(0, 2) : [];
+      icon = ICONS.lock; label = state.mode === 'paint' ? 'Step 3 · Lock in mix' : 'Step 3 · Lock in guess'; cls = 'ready'; enabled = true;
+      hint = state.mode === 'paint' ? 'Reveals the real color and the best recipe this palette can make' : 'Reveals the real color and your accuracy';
+      const habits = settings.habitHints ? findHabits(scopedHistory()).slice(0, 2) : [];
       if (habits.length) hint = `Habit check: you tend to ${habits.map((h) => h.phrase).join(' and ')}`;
     }
     btn.className = 'lock-btn ' + cls;
@@ -1332,6 +1355,7 @@
     renderBreakdown();
     renderReadouts();
     renderHistory();
+    if (state.mode === 'paint') renderPaint();
     updateStatus();
     $('blindChip').classList.toggle('on', state.blind);
     $('shadeChip').classList.toggle('on', state.shade);
@@ -1416,6 +1440,7 @@
     const hueDesc = nearGray
       ? 'barely matters for near-grays'
       : Math.abs(r.dh) < 1.5 ? 'spot on'
+      : state.mode === 'paint' ? `shift toward ${hueName(t.hsv.h)}`
       : state.picker === 'square' ? `move ${r.dh > 0 ? 'up' : 'down'} the hue strip`
       : `turn ${r.dh > 0 ? '↺ counter-clockwise' : '↻ clockwise'}`;
     const satDesc = Math.abs(r.ds) < 0.015 ? 'spot on' : r.ds > 0 ? 'too saturated' : 'too dull';
@@ -1447,8 +1472,13 @@
     save(); renderReadouts(); renderMatch();
   };
 
+  /** Rounds that count for stats and habits: this display only, or everything. */
+  const scopedHistory = () => (settings.statsScope === 'all' ? state.history : state.history.filter((h) => h.disp === DISPLAY_ID));
+  const displayName = () => settings.displayNames[DISPLAY_ID] || '';
+
   function renderHistory() {
-    const H = state.history, N = 12, strip = $('historyStrip');
+    const H = scopedHistory(), N = 12, strip = $('historyStrip');
+    $('historyTitle').textContent = settings.statsScope === 'all' ? 'History · all displays' : `History · ${displayName() || 'this display'}`;
     const recent = H.slice(-N).reverse(); // newest first
     let html = '';
     for (let i = 0; i < N; i++) {
@@ -1520,6 +1550,128 @@
   $('helpClose').onclick = () => (help.hidden = true);
   help.addEventListener('click', (e) => { if (e.target === help) help.hidden = true; });
 
+  /* ================= Mix it (paint mode) ================= */
+  const HUE_NAMES = ['red', 'orange', 'yellow', 'yellow-green', 'green', 'green', 'cyan', 'sky blue', 'blue', 'violet', 'magenta', 'pink'];
+  const hueName = (h) => HUE_NAMES[Math.round((((h % 360) + 360) % 360) / 30) % 12];
+  const palette = () => Paint.PALETTES.find((p) => p.id === state.paletteId) || Paint.PALETTES[0];
+  function currentParts() {
+    const pal = palette();
+    if (!Array.isArray(state.parts[pal.id]) || state.parts[pal.id].length !== pal.paints.length) state.parts[pal.id] = pal.paints.map(() => 0);
+    return state.parts[pal.id];
+  }
+  function resetParts() { state.parts[palette().id] = palette().paints.map(() => 0); state.mixRgb = null; state.hasGuess = false; renderPaint(); }
+
+  /** Recompute the mix from the parts and make it the current guess. */
+  function updateMix() {
+    const parts = currentParts();
+    const srgb = Paint.mix(palette(), parts);
+    state.mixRgb = srgb ? Color.convert(srgb, 'srgb', SPACE).map((c) => clamp(c, 0, 1)) : null;
+    const had = state.hasGuess;
+    state.hasGuess = !!srgb;
+    if (srgb) Object.assign(state.guess, Color.rgbToHsv(...state.mixRgb));
+    renderPaint();
+    renderMatch();
+    if (had !== state.hasGuess) updateLockButton();
+  }
+
+  function setMode(mode, initial) {
+    if (mode !== 'paint' && mode !== 'picker') return;
+    const changed = mode !== state.mode;
+    state.mode = mode; save();
+    document.querySelectorAll('#modeSwitch button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+    document.querySelector('.wheel-panel').classList.toggle('paint-mode', mode === 'paint');
+    $('paintPanel').hidden = mode !== 'paint';
+    $('wheelStage').hidden = mode === 'paint';
+    $('wheelZoom').classList.toggle('off', mode === 'paint' || state.picker !== 'wheel');
+    if (changed && !initial && state.target && !state.revealed) { // switching mid-round starts the guess over
+      state.hasGuess = false; state.mixRgb = null;
+      if (mode === 'paint') resetParts();
+    }
+    if (mode === 'paint') renderPaint(); else scheduleWheel(true);
+    updateAll();
+  }
+  document.querySelectorAll('#modeSwitch button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+
+  function renderPaint() {
+    if (state.mode !== 'paint') return;
+    const pal = palette(), parts = currentParts(), locked = state.revealed || !state.target;
+    $('paintPalettes').innerHTML = Paint.PALETTES.map((p) => `<button class="chip ${p.id === pal.id ? 'active' : ''}" data-p="${p.id}">${p.name}</button>`).join('');
+    $('paintPalettes').querySelectorAll('button').forEach((b) => (b.onclick = () => {
+      if (state.revealed) return;
+      state.paletteId = b.dataset.p; save(); updateMix();
+    }));
+    $('paintNote').textContent = pal.note;
+
+    const total = parts.reduce((a, b) => a + b, 0);
+    $('paintTubes').innerHTML = pal.paints.map((id, i) => {
+      const P = Paint.PAINTS[id];
+      return `<div class="tube ${parts[i] > 0 ? 'used' : ''}">
+        <span class="tube-dot" style="background:${Color.css(Paint.srgbOf(id), 'srgb')}"></span>
+        <span class="tube-name">${P.name}</span>
+        <button class="icon-btn tube-btn" data-i="${i}" data-d="-0.5" ${locked || !parts[i] ? 'disabled' : ''} aria-label="Less ${P.name}">−</button>
+        <span class="tube-parts">${parts[i] ? Paint.fmtParts(parts[i]) : '0'}</span>
+        <button class="icon-btn tube-btn" data-i="${i}" data-d="0.5" ${locked ? 'disabled' : ''} aria-label="More ${P.name}">+</button>
+      </div>`;
+    }).join('');
+    $('paintTubes').querySelectorAll('.tube-btn').forEach((b) => (b.onclick = () => {
+      if (!state.target) { setStatus('Pick a color from the artwork first.', true); return; }
+      if (state.revealed) return;
+      const i = +b.dataset.i, p = currentParts();
+      // whole parts by default; ½ parts when "½ steps" is on (or Shift is held)
+      const step = state.halfSteps || window.event?.shiftKey ? 0.5 : 1;
+      p[i] = clamp(Math.round((p[i] + Math.sign(+b.dataset.d) * step) * 2) / 2, 0, 20);
+      updateMix();
+    }));
+
+    const blob = $('mixBlob');
+    blob.style.background = state.mixRgb ? Color.css(state.mixRgb) : '';
+    blob.classList.toggle('empty', !state.mixRgb);
+    $('mixBlobLabel').textContent = state.mixRgb ? '' : (state.target ? 'Add paint' : 'Pick a target first');
+    $('mixRatio').innerHTML = total ? pal.paints.map((id, i) => (parts[i] ? `<span style="flex:${parts[i]};background:${Color.css(Paint.srgbOf(id), 'srgb')}" title="${Paint.fmtParts(parts[i])} ${Paint.PAINTS[id].name}"></span>` : '')).join('') : '';
+    $('paintClear').disabled = locked || !total;
+    $('halfSteps').classList.toggle('on', !!state.halfSteps);
+    renderRecipe();
+  }
+  $('halfSteps').onclick = () => { state.halfSteps = !state.halfSteps; renderPaint(); };
+  $('paintClear').onclick = () => { if (!state.revealed && state.target) { resetParts(); updateMix(); } };
+
+  /** After lock-in: the best recipe this palette can make (computed off the main thread's critical path). */
+  function computeRecipe() {
+    const t = state.target, pal = palette();
+    state.recipe = { pending: true };
+    renderRecipe();
+    setTimeout(() => {
+      if (state.target !== t || !state.revealed) return;
+      const tgtSrgb = Color.convert(t.rgb, SPACE, 'srgb').map((c) => clamp(c, 0, 1));
+      state.recipe = { ...Paint.bestRecipe(pal, tgtSrgb, state.result.metric), palette: pal.id };
+      renderRecipe();
+    }, 40);
+  }
+  function renderRecipe() {
+    const el = $('paintReveal'), r = state.recipe;
+    if (state.mode !== 'paint' || !state.revealed || !r) { el.hidden = true; return; }
+    el.hidden = false;
+    if (r.pending) { el.innerHTML = '<div class="recipe-wait">Finding the best recipe this palette can make…</div>'; return; }
+    const pal = Paint.PALETTES.find((p) => p.id === r.palette), m = state.result.metric, jnd = Color.METRICS[m].jnd;
+    const mine = state.result.dE, best = r.dE, name = Color.METRICS[m].name;
+    const recipeRgb = Color.convert(r.rgb, 'srgb', SPACE).map((c) => clamp(c, 0, 1));
+    let verdict;
+    if (r.reach > 5 * jnd) verdict = `<b>${pal.name} can't reach this color</b>: the closest it gets is ${name} ${r.reach.toFixed(1)}. That's a palette limit, not your eye. Real painters would switch paints or shift the whole painting's key.`;
+    else if (mine <= best + jnd) verdict = `<b>As good as this palette gets.</b> Your mix is within one just-noticeable difference of the best recipe.`;
+    else verdict = `The palette can get to ${name} ${best.toFixed(1)}; your mix is ${mine.toFixed(1)}. Compare the recipe with yours below.`;
+    el.innerHTML = `
+      <div class="recipe-row">
+        <div class="recipe-sw" style="background:${Color.css(recipeRgb)}" title="Best recipe"></div>
+        <div class="recipe-text">
+          <div class="recipe-k">Best ${pal.name} recipe · ${name} ${best.toFixed(1)}</div>
+          <div class="recipe-v">${Paint.describeParts(pal, r.parts)}</div>
+          <div class="recipe-yours">Yours: ${Paint.describeParts(pal, currentParts()) || '—'}</div>
+        </div>
+      </div>
+      <p class="recipe-verdict">${verdict}</p>
+      <p class="recipe-fine">Simulated with Kubelka–Munk mixing (spectral.js); real paints vary by brand.</p>`;
+  }
+
   /* ================= settings ================= */
   const F16_OK = CAPS.f16Canvas && CAPS.f16ImageData;
   const SETTINGS_UI = {
@@ -1570,6 +1722,13 @@
         note: () => 'Once a habit shows up consistently (for example, running warm in 7 of your last 10 rounds), Huesight reminds you of it before you lock in, so you can correct for it.' },
     ],
     display: [
+      { key: 'statsScope', label: 'Stats and habits',
+        help: 'Which rounds your averages, history and habits are based on.',
+        options: [['display', 'This display'], ['all', 'All displays']],
+        note: () => {
+          const here = state.history.filter((h) => h.disp === DISPLAY_ID).length;
+          return `Every screen shows color a little differently, so Huesight keeps track of which display each round was played on. <b>${here}</b> of your ${state.history.length} rounds were on this one. Name it below in "Your setup" (for example "Studio monitor" or "iPad").`;
+        } },
       { key: 'surround', label: 'Artwork background',
         help: 'What surrounds the artwork. Colors look different depending on what is around them.',
         options: [['checker', 'Checker'], ['dark', 'Dark'], ['gray', 'Neutral gray'], ['white', 'White']],
@@ -1626,6 +1785,7 @@
       ['16-bit float canvas', yn(F16_OK, 'Supported', 'Not supported')],
       ['Pixel density', `${(window.devicePixelRatio || 1).toFixed(2)}×`],
       ['Huesight is using', `<b>${pipelineLabel()}</b>`],
+      ['This display', `<input class="disp-name" id="dispName" maxlength="40" placeholder="Name this display, e.g. Studio monitor" value="${(displayName() || '').replace(/"/g, '&quot;')}">`],
     ];
     if (i) {
       const src = [i.name, i.format, i.bits ? `${i.bits}-bit` : '', i.layout].filter(Boolean).join(' · ') || Artworks.list.find((a) => a.id === state.artId)?.name || 'Built-in artwork';
@@ -1634,6 +1794,11 @@
       if (SPACE === 'display-p3') rows.push(['Colors beyond sRGB', i.wideShare > 0.001 ? `<span class="yes">${(i.wideShare * 100).toFixed(1)}% of pixels</span>` : 'None (this artwork fits in sRGB)']);
     }
     $('capsList').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    const dn = $('dispName');
+    if (dn) {
+      dn.onchange = () => { settings.displayNames = { ...settings.displayNames, [DISPLAY_ID]: dn.value.trim() }; saveSettings(); renderHistory(); };
+      dn.onkeydown = (e) => e.stopPropagation();
+    }
   }
 
   /** Draw the screen-check visuals (only when the Display tab is open). */
@@ -1681,6 +1846,7 @@
     }
     if (key === 'dither') scheduleWheel(true);
     if (key === 'surround') applySurround();
+    if (key === 'statsScope') { renderHistory(); updateLockButton(); }
     if (key === 'sampleMode' && art.mouse) drawLoupe(...art.mouse);
   }
   function applySurround() {
@@ -1733,7 +1899,8 @@
       case 'u': case 'U': $('fileInput').click(); break;
       case 'b': case 'B': toggleBlind(); break;
       case '?': help.hidden = false; break;
-      case '1': case '2': case '3': case '4': setPicker(PICKERS[+e.key - 1]); break;
+      case '1': case '2': case '3': case '4': if (state.mode === 'picker') setPicker(PICKERS[+e.key - 1]); break;
+      case 'm': case 'M': setMode(state.mode === 'paint' ? 'picker' : 'paint'); break;
       case 'Escape': if (state.isolate) toggleIsolate(); break;
       case 'ArrowLeft': e.preventDefault(); setGuess({ h: state.guess.h - big }); break;
       case 'ArrowRight': e.preventDefault(); setGuess({ h: state.guess.h + big }); break;
@@ -1797,6 +1964,7 @@
   $('sampleBtn').textContent = state.sample === 1 ? '1px' : `${state.sample}×${state.sample}`;
   setTool('pick');
   setPicker(state.picker);
+  setMode(state.mode, true);
   applySurround();
   ['hInput', 'sInput', 'vInput'].forEach((id) => ($(id).step = +settings.precision === 8 ? 1 : 0.1));
   new ResizeObserver(resizeArt).observe(panel);

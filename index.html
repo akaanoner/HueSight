@@ -132,6 +132,13 @@
     <section class="wheel-panel">
       <div class="wheel-head">
         <div class="picker-group">
+          <span class="mini-label">Mode</span>
+          <div class="seg mode-switch" id="modeSwitch" role="radiogroup" aria-label="Mode">
+            <button data-mode="picker" title="Find the color on a picker (M)">🎯 Find it</button>
+            <button data-mode="paint" title="Mix the color from real-paint simulations (M)">🎨 Mix it</button>
+          </div>
+        </div>
+        <div class="picker-group picker-only">
           <span class="mini-label">Picker style</span>
           <div class="picker-styles" id="pickerStyles" role="radiogroup" aria-label="Picker style">
             <button class="pstyle" data-picker="wheel" role="radio" title="Color wheel (1)"><span class="ic ic-wheel"></span></button>
@@ -140,7 +147,7 @@
             <button class="pstyle" data-picker="ringtri" role="radio" title="Hue ring + triangle, Krita style (4)"><span class="ic ic-ring"><i class="tri"></i></span></button>
           </div>
         </div>
-        <div class="picker-group">
+        <div class="picker-group picker-only">
           <span class="mini-label">Options</span>
           <div class="wheel-toggles">
             <button class="chip toggle" id="blindChip" title="Hide your color until you lock in (B)">Blind</button>
@@ -155,6 +162,22 @@
 
       <div class="wheel-wrap" id="wheelWrap">
         <div class="wheel-stage" id="wheelStage"><canvas id="wheelCanvas"></canvas></div>
+        <div class="paint-panel" id="paintPanel" hidden>
+          <div class="paint-palettes" id="paintPalettes" role="radiogroup" aria-label="Palette"></div>
+          <p class="paint-note" id="paintNote"></p>
+          <div class="paint-body">
+            <div class="paint-mix">
+              <div class="mix-blob" id="mixBlob"><span id="mixBlobLabel">Add paint</span></div>
+              <div class="mix-ratio" id="mixRatio"></div>
+              <div class="mix-actions">
+                <button class="chip toggle" id="halfSteps" title="Add and remove paint in ½ parts (or hold Shift)">½ steps</button>
+                <button class="link" id="paintClear">Clean palette</button>
+              </div>
+            </div>
+            <div class="paint-tubes" id="paintTubes"></div>
+          </div>
+          <div class="paint-reveal" id="paintReveal" hidden></div>
+        </div>
         <div class="wheel-bar">
           <div class="wheel-hud" id="wheelHud"></div>
           <div class="lock-zone">
@@ -177,7 +200,7 @@
         <button class="fmt-btn" id="fmtBtn" title="Switch value format">HEX</button>
       </div>
 
-      <div class="sliders">
+      <div class="sliders picker-only">
         <div class="slider-row">
           <label>H</label>
           <div class="slider" id="hSlider" role="slider" tabindex="0" aria-label="Hue"><div class="track"></div><div class="tick" hidden></div><div class="thumb"></div></div>
@@ -199,7 +222,7 @@
 
       <div class="history">
         <div class="history-head">
-          <span>History</span>
+          <span id="historyTitle">History</span>
           <button class="link" id="resetStats">Clear</button>
         </div>
         <div class="history-strip" id="historyStrip"></div>
@@ -293,6 +316,11 @@
         <li>Find it on the picker. On the wheel, <span class="mouse-only-inline">click</span><span class="touch-only-inline">tap</span> for hue and saturation, then set brightness with the <b>B</b> slider. You can switch picker style (wheel, square, ring + square, ring + triangle) with the icons above the picker.</li>
         <li>Lock in with the main button<span class="mouse-only-inline"> or <kbd>Enter</kbd></span>. Accuracy is based on CIEDE2000, a measure of how different two colors look to the human eye.</li>
       </ol>
+      <h3>What Huesight trains, and what it doesn't</h3>
+      <div class="scope">
+        <div><b>Trains</b> judging hue, value, saturation and temperature of colors in context, and, in <b>Mix it</b> mode, predicting what paint mixes will give. Your score measures your judgment on <i>this</i> screen: the target and your answer are drawn by the same display, so most display error affects both.</div>
+        <div><b>Doesn't replace</b> physical color matching, print proofing, a calibrated workflow (calibrated monitor + viewing booth) or a medical color-vision test. Mix it uses a paint <i>simulation</i> (Kubelka–Munk via spectral.js), not measured paint from a specific brand.</div>
+      </div>
       <h3 class="touch-only">On a touchscreen</h3>
       <div class="keys touch-only">
         <span>Drag on the artwork, lift to pick</span><span>Two fingers: zoom and move</span>
@@ -306,7 +334,7 @@
         <span><kbd>S</kbd> Sample size</span><span><kbd>G</kbd> Grayscale</span>
         <span><kbd>X</kbd> Isolate target</span><span><kbd>R</kbd> Random target</span>
         <span><kbd>U</kbd> Upload</span><span><kbd>,</kbd> Settings</span><span><kbd>B</kbd> Blind mode</span>
-        <span><kbd>1</kbd>–<kbd>4</kbd> Picker style</span><span><kbd>Enter</kbd> Lock in / next</span>
+        <span><kbd>1</kbd>–<kbd>4</kbd> Picker style</span><span><kbd>M</kbd> Find it / Mix it</span><span><kbd>Enter</kbd> Lock in / next</span>
         <span><kbd>←</kbd> <kbd>→</kbd> Hue ±1°</span><span><kbd>↑</kbd> <kbd>↓</kbd> Saturation ±1%</span>
         <span><kbd>[</kbd> <kbd>]</kbd> Brightness ±1%</span><span><kbd>Shift</kbd> ×5 · <kbd>Alt</kbd> ×0.1 steps</span>
         <span>Scroll on wheel: zoom</span><span>Right-drag wheel: pan</span>
@@ -316,6 +344,8 @@
   </div>
 
   <script src="js/color.js"></script>
+  <script src="js/vendor/spectral.js"></script>
+  <script src="js/paint.js"></script>
   <script src="js/artworks.js"></script>
   <script src="js/app.js"></script>
 </body>
