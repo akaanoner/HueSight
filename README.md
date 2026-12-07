@@ -64,6 +64,19 @@ js/artworks.js   built-in practice paintings (procedurally generated, no image f
 js/app.js        UI, artwork view, wheel, rounds, history
 ```
 
+## Color pipeline
+
+Huesight treats color precisely, and the **Settings** dialog (gear icon or `,`) lets you tune it:
+
+- **Working color space:** sRGB or **Display P3**. Auto picks P3 on wide-gamut screens (iPad, iPhone, Macs and many newer monitors), so saturated colors in P3 images aren't clipped. P3 covers about 36% more of the color diagram than sRGB.
+- **Internal bit depth:** 16-bit float canvases where the browser supports them, otherwise 8-bit with dithering to prevent banding. All color math runs in full floating point either way.
+- **Answer precision:** 8-bit (like most paint apps), 10-bit, 16-bit or continuous. For scale: one 8-bit step in sRGB averages ΔE00 ≈ 0.24, about a quarter of a just-noticeable difference.
+- **Eyedropper averaging:** gamma (like Photoshop) or linear light.
+- **Scoring:** CIEDE2000 (default), CIE94, CIE76 or OKLab, with four strictness levels.
+- **Display checks:** detected gamut, HDR and canvas support, plus gradient-banding, black/white-level and P3 tests, and tips for trustworthy viewing (neutral surround, no Night Shift or True Tone, calibration).
+
+Your screen still sets the limit: an uncalibrated screen or one with Night Shift on will mislead you more than 8-bit rounding ever could.
+
 ## Support
 
 Huesight is free, with no ads or accounts. If it helps your art, you can support it on **[GitHub Sponsors](https://github.com/sponsors/akaanoner)** ♥

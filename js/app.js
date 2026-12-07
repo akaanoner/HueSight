@@ -7,8 +7,90 @@
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const DPR = () => Math.min(window.devicePixelRatio || 1, 2);
   const SAMPLE_SIZES = [1, 3, 5, 9, 15];
-  const FORMATS = ['HEX', 'RGB', 'HSB', 'CMYK'];
+  const FORMATS = Color.FORMATS;
   const STORE = 'huesight.v1';
+
+  /* ================= color pipeline settings & device capabilities =================
+   * Read before any canvas exists: a canvas' color space and bit depth are fixed when
+   * its context is created, so changing them later needs a reload.
+   */
+  const SETTINGS_KEY = 'huesight.settings.v1';
+  const DEFAULT_SETTINGS = {
+    space: 'auto',          // 'auto' | 'srgb' | 'display-p3'
+    highBit: true,          // 16-bit float canvases where the browser supports them
+    precision: 16,          // bit depth of your answer: 8 | 10 | 16 | 0 (continuous)
+    sampleMode: 'gamma',    // average sample areas in 'gamma' (like Photoshop) or 'linear' light
+    metric: 'de2000',       // 'de2000' | 'de94' | 'de76' | 'ok'
+    strictness: 'standard', // 'relaxed' | 'standard' | 'strict' | 'expert'
+    dither: true,           // dither gradients on 8-bit canvases to avoid banding
+    surround: 'checker',    // artwork background: 'checker' | 'dark' | 'gray' | 'white'
+  };
+  const settings = Object.assign({}, DEFAULT_SETTINGS, (() => {
+    try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch (e) { return {}; }
+  })());
+  const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* ignore */ } };
+
+  function detectCaps() {
+    const mq = (q) => { try { return matchMedia(q).matches; } catch (e) { return false; } };
+    const caps = {
+      gamut: mq('(color-gamut: rec2020)') ? 'rec2020' : mq('(color-gamut: p3)') ? 'p3' : 'srgb',
+      hdr: mq('(dynamic-range: high)'),
+      cssP3: !!(window.CSS && CSS.supports && CSS.supports('color', 'color(display-p3 1 0 0)')),
+      p3Canvas: false, f16Canvas: false, f16ImageData: false,
+    };
+    try {
+      const c = document.createElement('canvas').getContext('2d', { colorSpace: 'display-p3' });
+      caps.p3Canvas = !!c && (c.getContextAttributes ? c.getContextAttributes().colorSpace === 'display-p3' : false);
+    } catch (e) { /* unsupported */ }
+    try {
+      const c = document.createElement('canvas').getContext('2d', { colorType: 'float16' });
+      caps.f16Canvas = !!c && !!c.getContextAttributes && c.getContextAttributes().colorType === 'float16';
+    } catch (e) { /* unsupported */ }
+    try {
+      if (typeof Float16Array !== 'undefined') {
+        const d = new ImageData(new Float16Array(4), 1, 1, { pixelFormat: 'rgba-float16' });
+        caps.f16ImageData = d.pixelFormat === 'rgba-float16';
+      }
+    } catch (e) { /* unsupported */ }
+    return caps;
+  }
+  const CAPS = detectCaps();
+  const P3_OK = CAPS.p3Canvas && CAPS.cssP3;
+  const SPACE = (settings.space === 'auto' ? (CAPS.gamut !== 'srgb' && P3_OK) : (settings.space === 'display-p3' && P3_OK)) ? 'display-p3' : 'srgb';
+  const F16 = !!settings.highBit && CAPS.f16Canvas && CAPS.f16ImageData;
+  Color.setSpace(SPACE);
+  /** 2D context in the working color space (and 16-bit float when available). */
+  function getCtx(canvas, extra = {}) {
+    const opts = { colorSpace: SPACE, ...(F16 ? { colorType: 'float16' } : {}), ...extra };
+    try { return canvas.getContext('2d', opts) || canvas.getContext('2d', extra); } catch (e) { return canvas.getContext('2d', extra); }
+  }
+  /** Pixel buffer for writing gradients; S = scale of one channel (255 for 8-bit, 1 for float). */
+  function pixelBuffer(ctx, w, h) {
+    if (F16) {
+      try {
+        const img = ctx.createImageData(w, h, { pixelFormat: 'rgba-float16', colorSpace: SPACE });
+        if (img.pixelFormat === 'rgba-float16') return { img, p: img.data, S: 1, dz: () => 0 };
+      } catch (e) { /* fall through */ }
+    }
+    let img;
+    try { img = ctx.createImageData(w, h, { colorSpace: SPACE }); } catch (e) { img = ctx.createImageData(w, h); }
+    // TPDF dither of ±1 code value: turns visible banding into invisible fine noise on 8-bit output
+    let seed = 0x9e3779b9;
+    const rnd = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+    return { img, p: img.data, S: 255, dz: settings.dither ? () => rnd() - rnd() : () => 0 };
+  }
+  /** Read pixels as the most precise format available; returns {data, k} where value*k is 0..1. */
+  function readPixels(ctx, w, h) {
+    if (F16) {
+      try {
+        const d = ctx.getImageData(0, 0, w, h, { pixelFormat: 'rgba-float16', colorSpace: SPACE });
+        if (d.pixelFormat === 'rgba-float16') return { data: d.data, k: 1, float: true };
+      } catch (e) { /* fall through */ }
+    }
+    let d;
+    try { d = ctx.getImageData(0, 0, w, h, { colorSpace: SPACE }); } catch (e) { d = ctx.getImageData(0, 0, w, h); }
+    return { data: d.data, k: 1 / 255, float: false };
+  }
   const PICKERS = ['wheel', 'square', 'ringsquare', 'ringtri'];
   const PICKER_NAMES = { wheel: 'Wheel', square: 'Square', ringsquare: 'Ring + square', ringtri: 'Ring + triangle' };
 
@@ -36,7 +118,12 @@
     try {
       const s = JSON.parse(localStorage.getItem(STORE) || 'null');
       if (!s) return;
-      state.history = Array.isArray(s.history) ? s.history : [];
+      state.history = (Array.isArray(s.history) ? s.history : []).map((h) => {
+        if (h && Array.isArray(h.t) && h.t.some((x) => x > 1)) {
+          return { ...h, t: h.t.map((x) => x / 255), g: h.g.map((x) => x / 255), space: 'srgb' };
+        }
+        return h;
+      });
       if (s.v === 2 && typeof s.blind === 'boolean') state.blind = s.blind; // Blind is off by default from v2
       if (typeof s.shade === 'boolean') state.shade = s.shade;
       if (FORMATS.includes(s.format)) state.format = s.format;
@@ -55,7 +142,7 @@
   /* ================= artwork panel ================= */
   const panel = $('artPanel');
   const art = {
-    canvas: $('artCanvas'), ctx: $('artCanvas').getContext('2d'),
+    canvas: $('artCanvas'), ctx: getCtx($('artCanvas')), k: 1 / 255, info: null,
     w: 0, h: 0, src: null, data: null, iw: 0, ih: 0,
     view: { s: 1, x: 0, y: 0 }, fitted: true, pan: null, mouse: null,
   };
@@ -138,6 +225,7 @@
 
   function updateArtHud() {
     const parts = [];
+    parts.push(`${SPACE === 'display-p3' ? 'P3' : 'sRGB'} ${F16 ? '16f' : '8-bit'}`);
     if (art.src) parts.push(Math.round(art.view.s * 100) + '%');
     parts.push(`${state.sample}×${state.sample} sample`);
     if (state.gray) parts.push('grayscale');
@@ -153,20 +241,22 @@
     ix = Math.floor(ix); iy = Math.floor(iy);
     if (ix < 0 || iy < 0 || ix >= art.iw || iy >= art.ih) return null;
     const half = Math.floor(n / 2);
+    const lin = settings.sampleMode === 'linear', f = lin ? Color.toLin : (x) => x, d = art.data, kk = art.k;
     let r = 0, g = 0, b = 0, k = 0;
     for (let y = iy - half; y <= iy + half; y++) {
       if (y < 0 || y >= art.ih) continue;
       for (let x = ix - half; x <= ix + half; x++) {
         if (x < 0 || x >= art.iw) continue;
         const i = (y * art.iw + x) * 4;
-        r += art.data[i]; g += art.data[i + 1]; b += art.data[i + 2]; k++;
+        r += f(d[i] * kk); g += f(d[i + 1] * kk); b += f(d[i + 2] * kk); k++;
       }
     }
-    return [Math.round(r / k), Math.round(g / k), Math.round(b / k)];
+    const avg = [r / k, g / k, b / k];
+    return (lin ? avg.map(Color.toEnc) : avg).map((c) => clamp(c, 0, 1));
   }
 
   /* ----- loupe ----- */
-  const loupe = $('loupe'), loupeCanvas = $('loupeCanvas'), loupeCtx = loupeCanvas.getContext('2d');
+  const loupe = $('loupe'), loupeCanvas = $('loupeCanvas'), loupeCtx = getCtx(loupeCanvas);
   const LOUPE_PX = 152, LOUPE_N = 13;
   loupeCanvas.width = loupeCanvas.height = LOUPE_PX * DPR();
 
@@ -184,9 +274,9 @@
         if (x < 0 || y < 0 || x >= art.iw || y >= art.ih) { c.fillStyle = '#151515'; }
         else {
           const k = (y * art.iw + x) * 4;
-          let rgb = [art.data[k], art.data[k + 1], art.data[k + 2]];
-          if (state.gray) { const g = Color.gray(rgb); rgb = [g, g, g]; }
-          c.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+          let rgb = [art.data[k] * art.k, art.data[k + 1] * art.k, art.data[k + 2] * art.k];
+          if (state.gray) rgb = Color.gray(rgb);
+          c.fillStyle = Color.css(rgb);
         }
         c.fillRect(i * cell, j * cell, cell + 0.6, cell + 0.6);
       }
@@ -199,7 +289,7 @@
     c.lineWidth = 1.5; c.strokeStyle = '#fff'; c.strokeRect(off + 0.5, off + 0.5, n * cell - 1, n * cell - 1);
 
     let avg = sampleAt(ix, iy, state.sample);
-    if (state.gray) { const g = Color.gray(avg); avg = [g, g, g]; }
+    if (state.gray) avg = Color.gray(avg);
     $('loupeSwatch').style.background = Color.css(avg);
 
     const W = 158, H = 190, gap = 26;
@@ -339,8 +429,7 @@
   }
 
   function setTarget(rgb, px, py, random) {
-    const hsv = Color.rgbToHsv(...rgb);
-    state.target = { rgb, hsv, lab: Color.rgbToLab(...rgb), px, py, n: state.sample, random };
+    state.target = { ...Color.describe(rgb), hsv: Color.rgbToHsv(...rgb), px, py, n: state.sample, random };
     state.revealed = false; state.result = null; state.hasGuess = false;
     $('status').hidden = true;
     drawArt();
@@ -354,14 +443,34 @@
   }
 
   /* ----- loading artwork ----- */
-  function setArtwork(srcCanvas, id) {
-    art.src = srcCanvas; art.iw = srcCanvas.width; art.ih = srcCanvas.height;
-    art.data = srcCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, art.iw, art.ih).data;
+  function setArtwork(srcCanvas, id, info = {}) {
+    // Copy into a canvas in the working space (P3 / float16 when available) so nothing is clipped or rounded.
+    const c = document.createElement('canvas');
+    c.width = srcCanvas.width; c.height = srcCanvas.height;
+    const ctx = getCtx(c, { willReadFrequently: true });
+    ctx.drawImage(srcCanvas, 0, 0);
+    art.src = c; art.iw = c.width; art.ih = c.height;
+    const px = readPixels(ctx, art.iw, art.ih);
+    art.data = px.data; art.k = px.k;
+    art.info = { ...info, w: art.iw, h: art.ih, float: px.float, ...analysePixels(px) };
     state.artId = id;
     $('emptyHint').hidden = true;
     renderArtPicker();
     clearTarget();
     fitArt();
+  }
+
+  /** Sample the image: does it hold more than 8-bit precision, and colors beyond sRGB? */
+  function analysePixels({ data, k, float }) {
+    const n = data.length / 4, step = Math.max(1, Math.floor(n / 40000));
+    let deep = 0, wide = 0, count = 0;
+    for (let i = 0; i < n; i += step) {
+      const o = i * 4, rgb = [data[o] * k, data[o + 1] * k, data[o + 2] * k];
+      if (float) for (const c of rgb) { const v = c * 255; if (Math.abs(v - Math.round(v)) > 0.2) { deep++; break; } }
+      if (SPACE === 'display-p3' && !Color.inGamut(Color.convert(rgb, 'display-p3', 'srgb'), 0.01)) wide++;
+      count++;
+    }
+    return { deep: float && deep / count > 0.1, wideShare: wide / count };
   }
 
   function loadBuiltIn(id) {
@@ -374,17 +483,40 @@
     if (!file || !file.type.startsWith('image/')) { setStatus('That file is not an image.', true); return; }
     const url = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
-      const MAX = 4096, k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+    const headerP = fileHeaderInfo(file);
+    img.onload = async () => {
+      const MAX = F16 ? 3072 : 4096, k = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
       const c = document.createElement('canvas');
       c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-      c.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, c.width, c.height);
+      getCtx(c, { willReadFrequently: true }).drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
-      userArt = { canvas: c, name: file.name || 'Pasted image' };
-      setArtwork(c, 'user');
+      const info = { name: file.name || 'Pasted image', ...(await headerP), scaled: k < 1 };
+      userArt = { canvas: c, name: info.name, info };
+      setArtwork(c, 'user', info);
     };
     img.onerror = () => { URL.revokeObjectURL(url); setStatus('Could not read that image.', true); };
     img.src = url;
+  }
+
+  /** Read the file header for its format and stored bit depth (PNG IHDR / JPEG SOF). */
+  async function fileHeaderInfo(file) {
+    try {
+      const b = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+      if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
+        const types = { 0: 'gray', 2: 'RGB', 3: 'indexed', 4: 'gray + alpha', 6: 'RGBA' };
+        return { format: 'PNG', bits: b[24], layout: types[b[25]] || '' };
+      }
+      if (b[0] === 0xff && b[1] === 0xd8) {
+        for (let i = 2; i < b.length - 9;) {
+          if (b[i] !== 0xff) { i++; continue; }
+          const m = b[i + 1];
+          if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { format: 'JPEG', bits: b[i + 4] };
+          i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+        }
+        return { format: 'JPEG', bits: 8 };
+      }
+      return { format: (file.type.split('/')[1] || 'image').toUpperCase() };
+    } catch (e) { return {}; }
   }
 
   function renderArtPicker() {
@@ -402,7 +534,7 @@
       b.className = 'chip' + (state.artId === 'user' ? ' active' : '');
       b.textContent = userArt.name.length > 22 ? userArt.name.slice(0, 20) + '…' : userArt.name;
       b.title = userArt.name;
-      b.onclick = () => setArtwork(userArt.canvas, 'user');
+      b.onclick = () => setArtwork(userArt.canvas, 'user', userArt.info);
       nav.appendChild(b);
     }
     const up = document.createElement('button');
@@ -471,7 +603,7 @@
   /* ================= wheel ================= */
   const wrap = $('wheelStage');
   const wheel = {
-    canvas: $('wheelCanvas'), ctx: $('wheelCanvas').getContext('2d'),
+    canvas: $('wheelCanvas'), ctx: getCtx($('wheelCanvas')),
     buf: document.createElement('canvas'), size: 0,
     zoom: 1, cx: 0, cy: 0, drag: null, hover: null,
     rebuild: true, raf: 0,
@@ -511,8 +643,8 @@
     const d = DPR(), N = Math.round(wheel.size * d);
     if (!N) return;
     wheel.buf.width = wheel.buf.height = N;
-    const bctx = wheel.buf.getContext('2d');
-    const img = bctx.createImageData(N, N), p = img.data;
+    const bctx = getCtx(wheel.buf);
+    const { img, p, S, dz } = pixelBuffer(bctx, N, N);
     const R = wR() * d, inv = 1 / (R * wheel.zoom), half = N / 2;
     const V = state.shade && !concealed() ? state.guess.v : 1;
     const edge = (1 + 2 * inv) * (1 + 2 * inv);
@@ -544,7 +676,7 @@
           case 4: rr = xx; gg = 0; bb = c; break;
           default: rr = c; gg = 0; bb = xx;
         }
-        p[i] = (rr + m) * 255; p[i + 1] = (gg + m) * 255; p[i + 2] = (bb + m) * 255; p[i + 3] = a * 255;
+        p[i] = (rr + m) * S + dz(); p[i + 1] = (gg + m) * S + dz(); p[i + 2] = (bb + m) * S + dz(); p[i + 3] = a * S;
       }
     }
     bctx.putImageData(img, 0, 0);
@@ -798,7 +930,7 @@
     const d = DPR(), N = Math.round(wheel.size * d);
     if (!N) return;
     wheel.buf.width = wheel.buf.height = N;
-    const bctx = wheel.buf.getContext('2d'), img = bctx.createImageData(N, N), p = img.data;
+    const bctx = getCtx(wheel.buf), { img, p, S, dz } = pixelBuffer(bctx, N, N);
     const G = geom(), H6 = state.guess.h / 60;
     const put = (i, h6, s, v, a) => {
       const c = v * s, x = c * (1 - Math.abs((h6 % 2) - 1)), m = v - c;
@@ -811,7 +943,7 @@
         case 4: r = x; g = 0; b = c; break;
         default: r = c; g = 0; b = x;
       }
-      p[i] = (r + m) * 255; p[i + 1] = (g + m) * 255; p[i + 2] = (b + m) * 255; p[i + 3] = a * 255;
+      p[i] = (r + m) * S + dz(); p[i + 1] = (g + m) * S + dz(); p[i + 2] = (b + m) * S + dz(); p[i + 3] = a * S;
     };
     const rect = (R, fn) => {
       const x0 = Math.round(R.x * d), y0 = Math.round(R.y * d), w = Math.round(R.w * d), h = Math.round(R.h * d);
@@ -1011,7 +1143,8 @@
   function syncGuessUI() {
     const g = state.guess, hide = concealed();
     sl.h.set(g.h / 360); sl.s.set(g.s); sl.v.set(g.v);
-    $('hInput').value = Math.round(g.h); $('sInput').value = Math.round(g.s * 100); $('vInput').value = Math.round(g.v * 100);
+    const fine = +settings.precision !== 8, nf = (x) => (fine ? +x.toFixed(1) : Math.round(x));
+    $('hInput').value = nf(g.h); $('sInput').value = nf(g.s * 100); $('vInput').value = nf(g.v * 100);
     const full = Color.css(Color.hsvToRgb(g.h, 1, 1));
     if (hide) {
       sl.s.track.style.background = `linear-gradient(to right, #c4c4c4, ${full})`;
@@ -1027,21 +1160,26 @@
     renderMatch();
   }
 
+  /** Your answer as a color: HSB → RGB in the working space, rounded to the chosen bit depth. */
+  const guessRgb = (g = state.guess) => Color.quantize(Color.hsvToRgb(g.h, g.s, g.v), +settings.precision || 0);
+  /** Marks colors that only exist on wide-gamut screens. */
+  const beyondSrgb = (rgb) => SPACE === 'display-p3' && !Color.inGamut(Color.convert(rgb, 'display-p3', 'srgb'), 0.01);
+
   /** The big Target | Your color comparison panel under the wheel. */
   function renderMatch() {
     const t = state.target, g = state.guess, hide = concealed();
     const mt = $('matchTarget'), mg = $('matchGuess');
-    const grgb = Color.hsvToRgb(g.h, g.s, g.v);
+    const grgb = guessRgb(g);
     mt.classList.toggle('empty', !t);
     mt.style.background = t ? Color.css(t.rgb) : '';
     setInk(mt, t && t.rgb);
-    $('matchTargetVal').textContent = !t ? 'Pick a color from the artwork' : state.revealed ? Color.format(t.rgb, state.format) : '';
+    $('matchTargetVal').textContent = !t ? 'Pick a color from the artwork' : state.revealed ? Color.format(t.rgb, state.format) + (beyondSrgb(t.rgb) ? ' · beyond sRGB' : '') : '';
     const showGuess = !!t && state.hasGuess && !hide;
     mg.classList.toggle('empty', !t || (!state.hasGuess && !hide));
     mg.classList.toggle('hidden-guess', !!t && hide);
     mg.style.background = showGuess ? Color.css(grgb) : '';
     setInk(mg, showGuess && grgb);
-    $('matchGuessVal').textContent = !t ? '' : hide ? 'Hidden (Blind mode)' : !state.hasGuess ? 'Click the wheel' : Color.format(grgb, state.format);
+    $('matchGuessVal').textContent = !t ? '' : hide ? 'Hidden (Blind mode)' : !state.hasGuess ? 'Click the wheel' : Color.format(grgb, state.format) + (beyondSrgb(grgb) ? ' · beyond sRGB' : '');
   }
   /** Pick black or white label text so it stays readable on any swatch. */
   function setInk(el, rgb) {
@@ -1054,14 +1192,16 @@
     if (state.revealed) return;
     if (!state.hasGuess) { setStatus('Place your guess on the wheel first.', true); return; }
     const g = state.guess, t = state.target;
-    const grgb = Color.hsvToRgb(g.h, g.s, g.v);
-    const dE = Color.deltaE2000(t.lab, Color.rgbToLab(...grgb));
-    const acc = Color.accuracy(dE);
+    const grgb = guessRgb(g);
+    const metric = settings.metric, strictness = settings.strictness;
+    const dE = Color.difference(t, Color.describe(grgb), metric);
+    const acc = Color.accuracy(dE, metric, strictness);
     let dh = g.h - t.hsv.h; if (dh > 180) dh -= 360; if (dh < -180) dh += 360;
-    state.result = { dE, acc, dh, ds: g.s - t.hsv.s, dv: g.v - t.hsv.v, grgb };
+    state.result = { dE, acc, dh, ds: g.s - t.hsv.s, dv: g.v - t.hsv.v, grgb, metric, strictness };
     state.revealed = true;
+    const r6 = (x) => +x.toFixed(6);
     state.history.push({
-      t: t.rgb, g: grgb, acc: +acc.toFixed(1), dE: +dE.toFixed(2),
+      t: t.rgb.map(r6), g: grgb.map(r6), space: SPACE, metric, strictness, acc: +acc.toFixed(1), dE: +dE.toFixed(3),
       dh: +state.result.dh.toFixed(1), ds: +state.result.ds.toFixed(3), dv: +state.result.dv.toFixed(3),
       ts: t.hsv.s, art: state.artId, at: Date.now(),
     });
@@ -1162,7 +1302,7 @@
   function renderBreakdown() {
     const el = $('breakdown'), r = state.result, t = state.target;
     if (!r) {
-      el.innerHTML = ['Hue', 'Saturation', 'Brightness', 'ΔE 2000'].map((k) =>
+      el.innerHTML = ['Hue', 'Saturation', 'Brightness', Color.METRICS[settings.metric].name].map((k) =>
         `<div class="bd placeholder"><div class="k">${k}</div><div class="v">—</div><div class="d">after lock-in</div></div>`).join('');
       return;
     }
@@ -1186,10 +1326,10 @@
       <div class="bd ${worst === 'h' ? 'worst' : ''}"><div class="k">Hue</div><div class="v">${Math.abs(r.dh).toFixed(Math.abs(r.dh) < 10 ? 1 : 0)}°</div><div class="d">${hueDesc}</div></div>
       <div class="bd ${worst === 's' ? 'worst' : ''}"><div class="k">Saturation</div><div class="v">${sign(Math.round(r.ds * 100))}${pct(r.ds)}</div><div class="d">${satDesc}</div></div>
       <div class="bd ${worst === 'v' ? 'worst' : ''}"><div class="k">Brightness</div><div class="v">${sign(Math.round(r.dv * 100))}${pct(r.dv)}</div><div class="d">${valDesc}</div></div>
-      <div class="bd"><div class="k">ΔE 2000</div><div class="v">${r.dE.toFixed(1)}</div><div class="d">${Color.describeDeltaE(r.dE)}</div></div>`;
+      <div class="bd"><div class="k">${Color.METRICS[r.metric].name}</div><div class="v">${r.dE.toFixed(r.dE < 10 ? 2 : 1)}</div><div class="d">${Color.describeDeltaE(r.dE, r.metric)}</div></div>`;
   }
 
-  function renderReadouts() { $('fmtBtn').textContent = state.format + ' ⇄'; }
+  function renderReadouts() { $('fmtBtn').textContent = Color.FORMAT_LABELS[state.format] + ' ⇄'; }
   $('fmtBtn').onclick = () => {
     state.format = FORMATS[(FORMATS.indexOf(state.format) + 1) % FORMATS.length];
     save(); renderReadouts(); renderMatch();
@@ -1202,8 +1342,9 @@
     for (let i = 0; i < N; i++) {
       const h = recent[i];
       if (!h) { html += '<div class="hist empty"></div>'; continue; }
-      html += `<div class="hist" title="Target ${Color.toHex(h.t)} · Guess ${Color.toHex(h.g)} · ΔE ${h.dE}"
-        style="background:linear-gradient(135deg, ${Color.css(h.t)} 50%, ${Color.css(h.g)} 50%)"><span>${Math.round(h.acc)}</span></div>`;
+      const sp = h.space || 'srgb', mname = (Color.METRICS[h.metric] || Color.METRICS.de2000).name;
+      html += `<div class="hist" title="Target ${Color.format(h.t, 'HEX', sp)} · Guess ${Color.format(h.g, 'HEX', sp)} · ${mname} ${h.dE}"
+        style="background:linear-gradient(135deg, ${Color.css(h.t, sp)} 50%, ${Color.css(h.g, sp)} 50%)"><span>${Math.round(h.acc)}</span></div>`;
     }
     strip.innerHTML = html;
 
@@ -1265,12 +1406,200 @@
   $('helpClose').onclick = () => (help.hidden = true);
   help.addEventListener('click', (e) => { if (e.target === help) help.hidden = true; });
 
+  /* ================= settings ================= */
+  const F16_OK = CAPS.f16Canvas && CAPS.f16ImageData;
+  const SETTINGS_UI = {
+    color: [
+      { key: 'space', reload: true, label: 'Working color space',
+        help: 'The gamut colors are picked, shown and scored in.',
+        options: [['auto', 'Auto'], ['srgb', 'sRGB'], ['display-p3', 'Display P3']],
+        disabled: { 'display-p3': !P3_OK },
+        note: () => (P3_OK
+          ? `Auto picks <b>Display P3</b> on wide-gamut screens (iPad, iPhone, Macs, many newer laptops and monitors). P3 holds about a third more colors than sRGB, so saturated colors in P3 images aren't clipped. Your screen reports: <b>${CAPS.gamut === 'srgb' ? 'sRGB' : CAPS.gamut === 'p3' ? 'Display P3' : 'Rec. 2020'}</b>.`
+          : 'This browser cannot draw Display P3 on a canvas (Firefox, for example), so Huesight uses sRGB here. Chrome, Edge and Safari support P3.') },
+      { key: 'highBit', reload: true, label: 'Internal bit depth',
+        help: 'Precision of the canvases the artwork and pickers live in.',
+        options: [[true, '16-bit float'], [false, '8-bit']],
+        disabled: { true: !F16_OK },
+        note: () => (F16_OK
+          ? '16-bit float keeps the full precision of 16-bit PNGs and lets gradients go past 8 bits on 10-bit screens.'
+          : 'This browser does not support 16-bit float canvases yet, so Huesight uses 8-bit canvases with dithering. All color math is still done in full floating point.') },
+      { key: 'precision', label: 'Answer precision',
+        help: 'How finely your guess is resolved before scoring.',
+        options: [[8, '8-bit'], [10, '10-bit'], [16, '16-bit'], [0, 'Continuous']],
+        note: () => '8-bit matches what you can enter in most paint apps (256 levels per channel). One 8-bit step is about ΔE00 0.24 on average, a quarter of a just-noticeable difference, so higher settings matter mainly for wide-gamut and 16-bit work. Number fields show decimals above 8-bit, and <b>Alt + arrows</b> nudge by 0.1.' },
+      { key: 'sampleMode', label: 'Eyedropper averaging',
+        help: 'How a 3×3 (or larger) sample is averaged.',
+        options: [['gamma', 'Gamma (like Photoshop)'], ['linear', 'Linear light']],
+        note: () => 'Linear light averages the actual light, like mixing paint by optical blending. Gamma averages the stored values, which is what Photoshop, Procreate and Krita do. The difference shows on high-contrast edges.' },
+      { key: 'dither', label: 'Dither 8-bit gradients',
+        help: 'Hides banding in the pickers on 8-bit output.',
+        options: [[true, 'On'], [false, 'Off']],
+        note: () => (F16 ? 'Not needed right now: the pickers are drawn at 16-bit float.' : 'Adds ±1 step of invisible noise so smooth gradients don\'t show stair-steps.') },
+    ],
+    scoring: [
+      { key: 'metric', label: 'Color difference formula',
+        help: 'How the gap between your guess and the target is measured.',
+        options: [['de2000', 'ΔE 2000'], ['de94', 'ΔE 94'], ['de76', 'ΔE 76'], ['ok', 'OKLab']],
+        note: () => '<b>ΔE 2000</b> (CIEDE2000) is the industry standard and matches human perception best. <b>ΔE 94</b> is its predecessor, used in print. <b>ΔE 76</b> is plain distance in Lab and over-weights saturated colors. <b>OKLab</b> is a modern perceptual space used by CSS and design tools. Applies from your next round.' },
+      { key: 'strictness', label: 'Strictness',
+        help: 'How quickly the score drops as the difference grows.',
+        options: [['relaxed', 'Relaxed'], ['standard', 'Standard'], ['strict', 'Strict'], ['expert', 'Expert']],
+        note: () => {
+          const m = settings.metric, at = (dE) => Math.round(Color.accuracy(dE, m, settings.strictness));
+          const j = Color.METRICS[m].jnd;
+          return `With the current formula: 1 just-noticeable difference scores <b>%${at(j)}</b>, 5 score <b>%${at(5 * j)}</b>, 10 score <b>%${at(10 * j)}</b>. Expert is for people who calibrate their screens. Applies from your next round.`;
+        } },
+    ],
+    display: [
+      { key: 'surround', label: 'Artwork background',
+        help: 'What surrounds the artwork. Colors look different depending on what is around them.',
+        options: [['checker', 'Checker'], ['dark', 'Dark'], ['gray', 'Neutral gray'], ['white', 'White']],
+        note: () => 'Neutral gray is the standard viewing surround for judging color, as used in print viewing booths.' },
+    ],
+  };
+
+  function renderSettings() {
+    const make = (list, host) => {
+      host.innerHTML = '';
+      for (const item of list) {
+        const row = document.createElement('div');
+        row.className = 'set-row';
+        const cur = String(settings[item.key]);
+        row.innerHTML = `<div class="set-label">${item.label}<small>${item.help}</small></div>
+          <div class="seg" role="radiogroup" aria-label="${item.label}">${item.options.map(([v, l]) =>
+            `<button data-v="${v}" class="${String(v) === cur ? 'on' : ''}" ${item.disabled && item.disabled[String(v)] ? 'disabled title="Not supported on this device or browser"' : ''}>${l}</button>`).join('')}</div>
+          <div class="set-note">${item.note ? item.note() : ''}</div>`;
+        row.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => {
+          const opt = item.options.find(([v]) => String(v) === b.dataset.v)[0];
+          settings[item.key] = opt; saveSettings();
+          applySetting(item.key, item.reload);
+          renderSettings();
+        }));
+        host.appendChild(row);
+      }
+    };
+    make(SETTINGS_UI.color, document.querySelector('[data-panel="color"]'));
+    make(SETTINGS_UI.scoring, document.querySelector('[data-panel="scoring"]'));
+    make(SETTINGS_UI.display, $('displayOptions'));
+    renderPipelineSummary();
+    renderCaps();
+  }
+
+  function pipelineLabel() { return `${SPACE === 'display-p3' ? 'Display P3' : 'sRGB'} · ${F16 ? '16-bit float' : '8-bit'}`; }
+  function renderPipelineSummary() {
+    const pills = [
+      [`Working space: ${SPACE === 'display-p3' ? 'Display P3' : 'sRGB'}`, SPACE === 'display-p3' ? 'good' : ''],
+      [`Canvas: ${F16 ? '16-bit float' : '8-bit' + (settings.dither ? ' + dither' : '')}`, F16 ? 'good' : ''],
+      [`Answer: ${+settings.precision ? settings.precision + '-bit' : 'continuous'}`, ''],
+      [`Score: ${Color.METRICS[settings.metric].label}, ${settings.strictness}`, ''],
+    ];
+    if (CAPS.gamut !== 'srgb' && SPACE === 'srgb') pills.push(['Your screen can show more colors: switch to Display P3', 'warn']);
+    $('pipelineSummary').innerHTML = pills.map(([t, c]) => `<span class="pill ${c}">${t}</span>`).join('');
+  }
+
+  function renderCaps() {
+    const yn = (b, y = 'Yes', n = 'No') => `<span class="${b ? 'yes' : 'no'}">${b ? y : n}</span>`;
+    const i = art.info;
+    const rows = [
+      ['Screen gamut', CAPS.gamut === 'rec2020' ? 'Rec. 2020 (wider than P3)' : CAPS.gamut === 'p3' ? 'Display P3 (wide gamut)' : 'sRGB'],
+      ['HDR screen', CAPS.hdr ? 'Yes' : 'No (not needed for color training)'],
+      ['Wide-gamut canvas', yn(P3_OK, 'Supported', 'Not supported')],
+      ['16-bit float canvas', yn(F16_OK, 'Supported', 'Not supported')],
+      ['Pixel density', `${(window.devicePixelRatio || 1).toFixed(2)}×`],
+      ['Huesight is using', `<b>${pipelineLabel()}</b>`],
+    ];
+    if (i) {
+      const src = [i.name, i.format, i.bits ? `${i.bits}-bit` : '', i.layout].filter(Boolean).join(' · ') || Artworks.list.find((a) => a.id === state.artId)?.name || 'Built-in artwork';
+      rows.push(['Current artwork', `${src} · ${i.w}×${i.h}${i.scaled ? ' (scaled down)' : ''}`]);
+      rows.push(['Precision in use', i.float ? (i.deep ? '<span class="yes">More than 8 bits per channel detected</span>' : '8 bits per channel (the image itself is 8-bit)') : '8 bits per channel']);
+      if (SPACE === 'display-p3') rows.push(['Colors beyond sRGB', i.wideShare > 0.001 ? `<span class="yes">${(i.wideShare * 100).toFixed(1)}% of pixels</span>` : 'None (this artwork fits in sRGB)']);
+    }
+    $('capsList').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  }
+
+  /** Draw the screen-check visuals (only when the Display tab is open). */
+  function renderChecks() {
+    const host = $('ramps');
+    host.innerHTML = '';
+    const rows = [];
+    if (F16) rows.push(['16-bit float', 'f16']);
+    rows.push(['8-bit', 'u8'], ['8-bit + dither', 'u8d']);
+    for (const [label, mode] of rows) {
+      const row = document.createElement('div'); row.className = 'ramp-row';
+      const cv = document.createElement('canvas');
+      row.innerHTML = `<span>${label}</span>`; row.appendChild(cv); host.appendChild(row);
+      const w = Math.max(200, Math.round(host.clientWidth - 120) || 500), h = 34;
+      cv.width = w; cv.height = h;
+      const ctx = mode === 'f16' ? getCtx(cv) : cv.getContext('2d', { colorSpace: SPACE });
+      let img, p, S = 255;
+      if (mode === 'f16') { ({ img, p, S } = pixelBuffer(ctx, w, h)); } else { img = ctx.createImageData(w, h); p = img.data; }
+      let seed = 12345;
+      const rnd = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const v = (x / (w - 1)) * 0.22, i = (y * w + x) * 4;      // 0 → 22% gray, where banding is worst
+        const dz = mode === 'u8d' ? rnd() - rnd() : 0;
+        p[i] = p[i + 1] = p[i + 2] = mode === 'u8d' ? v * 255 + dz : v * S; p[i + 3] = S;
+        if (mode === 'u8') p[i] = p[i + 1] = p[i + 2] = Math.round(v * 255);
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+    const lv = (host, from, dir) => {
+      host.innerHTML = Array.from({ length: 16 }, (_, k) => {
+        const v = from + dir * k;
+        return `<div style="background:rgb(${v},${v},${v})"><span>${v}</span></div>`;
+      }).join('');
+    };
+    lv($('levelsBlack'), 0, 1); lv($('levelsWhite'), 255, -1);
+    $('p3Bars').innerHTML = [['1 0 0', '255 0 0'], ['0 1 0', '0 255 0'], ['0 0.6 1', '0 153 255']]
+      .map(([p3, s]) => `<div><span style="background:rgb(${s})"></span><span style="background:color(display-p3 ${p3})"></span></div>`).join('');
+  }
+
+  function applySetting(key, reload) {
+    if (reload) { $('reloadBar').hidden = false; return; }
+    if (key === 'precision') {
+      ['hInput', 'sInput', 'vInput'].forEach((id) => ($(id).step = +settings.precision === 8 ? 1 : 0.1));
+      syncGuessUI(); scheduleWheel(false);
+    }
+    if (key === 'dither') scheduleWheel(true);
+    if (key === 'surround') applySurround();
+    if (key === 'sampleMode' && art.mouse) drawLoupe(...art.mouse);
+  }
+  function applySurround() {
+    panel.classList.remove('surround-dark', 'surround-gray', 'surround-white');
+    if (settings.surround !== 'checker') panel.classList.add('surround-' + settings.surround);
+  }
+
+  const settingsModal = $('settingsModal');
+  function openSettings(tab) {
+    settingsModal.hidden = false;
+    renderSettings();
+    if (tab) selectTab(tab);
+    if (!document.querySelector('[data-panel="display"]').hidden) renderChecks();
+  }
+  function selectTab(tab) {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === tab));
+    document.querySelectorAll('.tab-panel').forEach((pn) => (pn.hidden = pn.dataset.panel !== tab));
+    if (tab === 'display') { renderCaps(); requestAnimationFrame(renderChecks); }
+  }
+  document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => selectTab(t.dataset.tab)));
+  $('settingsBtn').onclick = () => openSettings();
+  $('settingsClose').onclick = () => (settingsModal.hidden = true);
+  settingsModal.addEventListener('click', (e) => { if (e.target === settingsModal) settingsModal.hidden = true; });
+  $('reloadBtn').onclick = () => location.reload();
+
   /* ================= keyboard ================= */
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
     if (!help.hidden) { if (e.key === 'Escape' || e.key === 'Enter') help.hidden = true; return; }
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const big = e.shiftKey ? 5 : 1;
+    if (!settingsModal.hidden) { if (e.key === 'Escape') settingsModal.hidden = true; return; }
+    if (e.key === ',') { openSettings(); return; }
+    if (e.ctrlKey || e.metaKey) return;
+    const big = e.shiftKey ? 5 : e.altKey ? 0.1 : 1;
+    if (e.altKey && (e.code === 'BracketLeft' || e.code === 'BracketRight')) {
+      e.preventDefault(); setGuess({ v: clamp(state.guess.v + (e.code === 'BracketRight' ? 1 : -1) * big / 100, 0, 1) }); return;
+    }
+    if (e.altKey && !e.key.startsWith('Arrow')) return;
     switch (e.key) {
       case ' ': if (!state.space) { state.space = true; panel.classList.add('hand'); loupe.hidden = true; } e.preventDefault(); break;
       case 'Enter': e.preventDefault(); state.revealed ? next() : lockIn(); break;
@@ -1350,6 +1679,8 @@
   $('sampleBtn').textContent = state.sample === 1 ? '1px' : `${state.sample}×${state.sample}`;
   setTool('pick');
   setPicker(state.picker);
+  applySurround();
+  ['hInput', 'sInput', 'vInput'].forEach((id) => ($(id).step = +settings.precision === 8 ? 1 : 0.1));
   new ResizeObserver(resizeArt).observe(panel);
   new ResizeObserver(resizeWheel).observe(wrap);
   resizeArt(); resizeWheel();

@@ -37,6 +37,9 @@
       <div class="stat"><b id="statRounds">0</b><span>Rounds</span></div>
       <div class="stat"><b id="statAvg">–</b><span>Average</span></div>
       <div class="stat"><b id="statBest">–</b><span>Best</span></div>
+      <button class="icon-btn small gear" id="settingsBtn" title="Settings: color pipeline, scoring, display (,)" aria-label="Settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
       <button class="icon-btn small" id="helpBtn" title="Shortcuts (?)">?</button>
       <div class="dl-wrap">
         <button class="dl-btn" id="dlBtn" aria-haspopup="true" aria-expanded="false">
@@ -228,6 +231,58 @@
     <p>Target on neutral gray. Surrounding colors change how a color looks; this is the color by itself. <kbd>X</kbd> to close</p>
   </div>
 
+  <div class="modal" id="settingsModal" hidden>
+    <div class="modal-card settings-card" role="dialog" aria-labelledby="settingsTitle">
+      <div class="settings-head">
+        <h2 id="settingsTitle">Settings</h2>
+        <button class="icon-btn" id="settingsClose" aria-label="Close">✕</button>
+      </div>
+      <div class="pipeline-summary" id="pipelineSummary"></div>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="color" role="tab">Color pipeline</button>
+        <button class="tab" data-tab="scoring" role="tab">Scoring</button>
+        <button class="tab" data-tab="display" role="tab">Display</button>
+      </div>
+      <div class="reload-bar" id="reloadBar" hidden>
+        <span>Color space and bit depth take effect after a reload.</span>
+        <button class="btn primary" id="reloadBtn">Reload now</button>
+      </div>
+      <section class="tab-panel" data-panel="color"></section>
+      <section class="tab-panel" data-panel="scoring" hidden></section>
+      <section class="tab-panel" data-panel="display" hidden>
+        <div class="set-group" id="displayOptions"></div>
+        <h3>Your setup</h3>
+        <dl class="caps" id="capsList"></dl>
+        <h3>Screen checks</h3>
+        <div class="check">
+          <div class="check-title">Gradient smoothness</div>
+          <p>A dark gray ramp, where banding shows first. Steps you can see in the 8-bit row are the 8-bit limit. If the float row is also stepped, the bottleneck is your screen or its connection, not the app.</p>
+          <div class="ramps" id="ramps"></div>
+        </div>
+        <div class="check">
+          <div class="check-title">Black and white levels</div>
+          <p>Each square is one 8-bit step from pure black (top) or pure white (bottom). On a well-adjusted screen you can see the squares from about 2–3 onward, and up to about 252–253. If many are invisible, lower or raise brightness and contrast, or calibrate the screen.</p>
+          <div class="levels" id="levelsBlack"></div>
+          <div class="levels white" id="levelsWhite"></div>
+        </div>
+        <div class="check">
+          <div class="check-title">Wide gamut (Display P3)</div>
+          <p>The left half of each bar is the most saturated sRGB color; the right half is the Display P3 equivalent. If the halves look identical, your screen or browser is showing sRGB only.</p>
+          <div class="p3bars" id="p3Bars"></div>
+        </div>
+        <div class="check">
+          <div class="check-title">For trustworthy color</div>
+          <ul class="tips">
+            <li>Turn off Night Shift / Night Light, True Tone and auto-brightness. They shift color and brightness while you train.</li>
+            <li>Use a moderate brightness (roughly 100–160 nits for a desk screen) and avoid strong colored light on the screen.</li>
+            <li>A hardware calibrator (for example a Calibrite or Datacolor device) is the only way to know your screen is accurate.</li>
+            <li>Judge colors against a neutral background: set Artwork background to Neutral gray, or use Isolate (X).</li>
+          </ul>
+        </div>
+      </section>
+    </div>
+  </div>
+
   <div class="modal" id="helpModal" hidden>
     <div class="modal-card">
       <div class="modal-brand"><img src="icons/logo-large.png" alt="Huesight logo" width="120" height="53"><div><h2>Huesight</h2><p>Train your eye for color</p></div></div>
@@ -249,10 +304,10 @@
         <span><kbd>+</kbd> <kbd>−</kbd> Zoom artwork</span><span><kbd>0</kbd> Fit</span>
         <span><kbd>S</kbd> Sample size</span><span><kbd>G</kbd> Grayscale</span>
         <span><kbd>X</kbd> Isolate target</span><span><kbd>R</kbd> Random target</span>
-        <span><kbd>U</kbd> Upload</span><span><kbd>B</kbd> Blind mode</span>
+        <span><kbd>U</kbd> Upload</span><span><kbd>,</kbd> Settings</span><span><kbd>B</kbd> Blind mode</span>
         <span><kbd>1</kbd>–<kbd>4</kbd> Picker style</span><span><kbd>Enter</kbd> Lock in / next</span>
         <span><kbd>←</kbd> <kbd>→</kbd> Hue ±1°</span><span><kbd>↑</kbd> <kbd>↓</kbd> Saturation ±1%</span>
-        <span><kbd>[</kbd> <kbd>]</kbd> Brightness ±1%</span><span><kbd>Shift</kbd> ×5 steps</span>
+        <span><kbd>[</kbd> <kbd>]</kbd> Brightness ±1%</span><span><kbd>Shift</kbd> ×5 · <kbd>Alt</kbd> ×0.1 steps</span>
         <span>Scroll on wheel: zoom</span><span>Right-drag wheel: pan</span>
       </div>
       <button class="btn primary" id="helpClose">Got it</button>
