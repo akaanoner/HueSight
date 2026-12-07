@@ -24,6 +24,7 @@
     strictness: 'standard', // 'relaxed' | 'standard' | 'strict' | 'expert'
     dither: true,           // dither gradients on 8-bit canvases to avoid banding
     surround: 'checker',    // artwork background: 'checker' | 'dark' | 'gray' | 'white'
+    habitHints: true,       // remind you of your habits while you guess
   };
   const settings = Object.assign({}, DEFAULT_SETTINGS, (() => {
     try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch (e) { return {}; }
@@ -718,6 +719,17 @@
     $('wZoomLabel').textContent = Math.round(z * 100) + '%';
   }
 
+  /** Small arrowhead on the guess→target line, pointing toward the target. */
+  function arrowHead(c, gx, gy, tx, ty) {
+    const L = Math.hypot(tx - gx, ty - gy);
+    if (L < 34) return;
+    const a = Math.atan2(ty - gy, tx - gx), x = tx - Math.cos(a) * 20, y = ty - Math.sin(a) * 20;
+    c.save(); c.translate(x, y); c.rotate(a);
+    c.beginPath(); c.moveTo(4, 0); c.lineTo(-7, -6); c.lineTo(-7, 6); c.closePath();
+    c.fillStyle = '#fff'; c.strokeStyle = 'rgba(0,0,0,.8)'; c.lineWidth = 2; c.stroke(); c.fill();
+    c.restore();
+  }
+
   function marker(c, x, y, fill, kind) {
     c.save();
     if (kind === 'target') {
@@ -761,6 +773,7 @@
       c.strokeStyle = 'rgba(0,0,0,.7)'; c.beginPath(); c.moveTo(gx, gy); c.lineTo(tx, ty); c.stroke();
       c.lineDashOffset = 5.5; c.strokeStyle = 'rgba(255,255,255,.9)'; c.beginPath(); c.moveTo(gx, gy); c.lineTo(tx, ty); c.stroke();
       c.restore();
+      arrowHead(c, gx, gy, tx, ty);
       marker(c, gx, gy, Color.css(Color.hsvToRgb(g.h, g.s, g.v)), 'guess');
       marker(c, tx, ty, Color.css(state.target.rgb), 'target');
       c.font = '600 11px Segoe UI, system-ui, sans-serif';
@@ -1022,6 +1035,7 @@
       c.strokeStyle = 'rgba(0,0,0,.7)'; c.beginPath(); c.moveTo(gx, gy); c.lineTo(tx, ty); c.stroke();
       c.lineDashOffset = 5.5; c.strokeStyle = 'rgba(255,255,255,.9)'; c.beginPath(); c.moveTo(gx, gy); c.lineTo(tx, ty); c.stroke();
       c.restore();
+      arrowHead(c, gx, gy, tx, ty);
       hueMarker(c, G, g.h, 'guess');
       hueMarker(c, G, t.h, 'target');
       marker(c, gx, gy, gcol, 'guess');
@@ -1100,10 +1114,24 @@
       if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { onValue(clamp(value - step, 0, 1)); e.preventDefault(); e.stopPropagation(); }
       if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { onValue(clamp(value + step, 0, 1)); e.preventDefault(); e.stopPropagation(); }
     });
+    // Fix-direction arrows: from your value to the target (two segments if hue wraps around 0°/360°)
+    const deltas = [0, 1].map(() => { const d = document.createElement('div'); d.className = 'delta'; d.hidden = true; el.insertBefore(d, thumb); return d; });
     return {
       set(v) { value = v; thumb.style.left = v * 100 + '%'; el.setAttribute('aria-valuenow', Math.round(v * 100)); },
       track, thumb,
       tick(v) { tick.hidden = v == null; if (v != null) tick.style.left = v * 100 + '%'; },
+      delta(from, to, wrap) {
+        deltas.forEach((d) => (d.hidden = true));
+        if (from == null || Math.abs(to - from) < 0.006) return;
+        const segs = !wrap || Math.abs(to - from) <= 0.5 ? [[from, to, true]]
+          : to < from ? [[from, 1, false], [0, to, true]] : [[from, 0, false], [1, to, true]];
+        segs.forEach(([a, b, head], i) => {
+          const d = deltas[i];
+          d.hidden = false;
+          d.style.left = Math.min(a, b) * 100 + '%'; d.style.width = Math.abs(b - a) * 100 + '%';
+          d.className = 'delta ' + (b > a ? 'right' : 'left') + (head ? ' head' : '');
+        });
+      },
     };
   }
   const sl = {
@@ -1260,11 +1288,14 @@
     } else {
       icon = ICONS.lock; label = 'Step 3 · Lock in guess'; cls = 'ready'; enabled = true;
       hint = 'Reveals the real color and your accuracy';
+      const habits = settings.habitHints ? findHabits(state.history).slice(0, 2) : [];
+      if (habits.length) hint = `Habit check: you tend to ${habits.map((h) => h.phrase).join(' and ')}`;
     }
     btn.className = 'lock-btn ' + cls;
     btn.disabled = !enabled;
     btn.innerHTML = `${icon}<span>${label}</span>${enabled ? '<kbd>Enter</kbd>' : ''}`;
     $('lockHint').textContent = hint;
+    $('lockHint').classList.toggle('habit-hint', hint.startsWith('Habit check'));
   }
   const updateStatus = updateLockButton;
 
@@ -1288,8 +1319,15 @@
     }
 
     // slider target ticks
-    if (state.revealed) { sl.h.tick(t.hsv.h / 360); sl.s.tick(t.hsv.s); sl.v.tick(t.hsv.v); }
-    else { sl.h.tick(null); sl.s.tick(null); sl.v.tick(null); }
+    if (state.revealed) {
+      const g = state.guess;
+      sl.h.tick(t.hsv.h / 360); sl.s.tick(t.hsv.s); sl.v.tick(t.hsv.v);
+      const nearGray = t.hsv.s < 0.08 || t.hsv.v < 0.06;
+      sl.h.delta(nearGray ? null : g.h / 360, t.hsv.h / 360, true); sl.s.delta(g.s, t.hsv.s); sl.v.delta(g.v, t.hsv.v);
+    } else {
+      sl.h.tick(null); sl.s.tick(null); sl.v.tick(null);
+      sl.h.delta(null); sl.s.delta(null); sl.v.delta(null);
+    }
 
     renderBreakdown();
     renderReadouts();
@@ -1299,10 +1337,71 @@
     $('shadeChip').classList.toggle('on', state.shade);
   }
 
+  /* ----- temperature, tint and habits -----
+   * Measured in CIE Lab like a photo editor's white balance:
+   * temperature = shift along the orange↔blue axis, tint = shift along the magenta↔green axis.
+   */
+  const TEMP_AXIS = [Math.cos(65 * Math.PI / 180), Math.sin(65 * Math.PI / 180)];   // toward orange
+  const TINT_AXIS = [Math.cos(-25 * Math.PI / 180), Math.sin(-25 * Math.PI / 180)]; // toward magenta
+  function labShift(tLab, gLab) {
+    const dL = gLab[0] - tLab[0], da = gLab[1] - tLab[1], db = gLab[2] - tLab[2];
+    const dC = Math.hypot(gLab[1], gLab[2]) - Math.hypot(tLab[1], tLab[2]);
+    return { dL, dC, warm: da * TEMP_AXIS[0] + db * TEMP_AXIS[1], tint: da * TINT_AXIS[0] + db * TINT_AXIS[1] };
+  }
+  function historyShift(h) {
+    if (!h._shift) {
+      const sp = h.space || 'srgb';
+      Object.defineProperty(h, '_shift', { value: labShift(Color.rgbToLab(...h.t, sp), Color.rgbToLab(...h.g, sp)), enumerable: false });
+    }
+    return h._shift;
+  }
+
+  const HABITS = {
+    warm: { icon: '🔥', label: 'Runs warm', phrase: 'run warm', tip: 'Shadows, grays and skies are usually cooler than they feel. Try nudging toward blue.' },
+    cool: { icon: '❄️', label: 'Runs cool', phrase: 'run cool', tip: 'Warm light and skin tones are often warmer than they feel. Try nudging toward orange.' },
+    magenta: { icon: '🌸', label: 'Leans magenta', phrase: 'lean magenta', tip: 'Foliage and many grays carry more green than they seem. Try a touch of green.' },
+    green: { icon: '🌿', label: 'Leans green', phrase: 'lean green', tip: 'Try a touch more magenta or red than feels right.' },
+    light: { icon: '☀️', label: 'Guesses light', phrase: 'go too light', tip: 'Colors next to dark areas look lighter than they are. Isolate (X) shows the color on its own.' },
+    dark: { icon: '🌑', label: 'Guesses dark', phrase: 'go too dark', tip: 'Colors next to light areas look darker than they are. Isolate (X) shows the color on its own.' },
+    oversat: { icon: '🎨', label: 'Over-saturates', phrase: 'over-saturate', tip: 'Most painted colors are grayer than they feel. Pull saturation back a little.' },
+    undersat: { icon: '🌫️', label: 'Under-saturates', phrase: 'under-saturate', tip: 'Push saturation a little further than feels right.' },
+    hue: { icon: '🎯', label: 'Hue drifts', phrase: 'drift in hue', tip: 'Zoom the wheel in and use the spoke guides to place hue more precisely.' },
+  };
+  /**
+   * A habit = a consistent lean, not a one-off: the average shift must be clear AND most
+   * rounds must lean the same way. Looks at your last 15 rounds.
+   */
+  function findHabits(H) {
+    const last = H.slice(-15);
+    if (last.length < 4) return [];
+    const out = [];
+    const lean = (vals, thresh, posId, negId, unit, minAbs = 1) => {
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      if (Math.abs(mean) < thresh) return;
+      const counted = vals.filter((v) => Math.abs(v) >= minAbs);
+      const same = counted.filter((v) => Math.sign(v) === Math.sign(mean)).length;
+      if (counted.length < 3 || same / vals.length < 0.6) return;
+      const id = mean > 0 ? posId : negId;
+      out.push({ id, ...HABITS[id], strength: (Math.abs(mean) / thresh) * (same / vals.length),
+        detail: `${mean > 0 ? '+' : '−'}${Math.abs(mean).toFixed(1)} ${unit} on average · ${same} of ${vals.length} rounds` });
+    };
+    const shifts = last.map(historyShift);
+    lean(shifts.map((s) => s.warm), 2.5, 'warm', 'cool', 'warmth');
+    lean(shifts.map((s) => s.tint), 2.5, 'magenta', 'green', 'tint');
+    lean(shifts.map((s) => s.dL), 3, 'light', 'dark', 'L*');
+    const colorful = last.filter((h) => (h.ts || 0) > 0.12);
+    if (colorful.length >= 4) {
+      lean(colorful.map((h) => historyShift(h).dC), 4, 'oversat', 'undersat', 'chroma');
+      const hueAbs = colorful.reduce((a, h) => a + Math.abs(h.dh), 0) / colorful.length;
+      if (hueAbs > 12) out.push({ id: 'hue', ...HABITS.hue, strength: hueAbs / 12 * 0.8, detail: `about ${Math.round(hueAbs)}° off on average` });
+    }
+    return out.sort((a, b) => b.strength - a.strength);
+  }
+
   function renderBreakdown() {
     const el = $('breakdown'), r = state.result, t = state.target;
     if (!r) {
-      el.innerHTML = ['Hue', 'Saturation', 'Brightness', Color.METRICS[settings.metric].name].map((k) =>
+      el.innerHTML = ['Hue', 'Saturation', 'Brightness', 'Temperature', Color.METRICS[settings.metric].name].map((k) =>
         `<div class="bd placeholder"><div class="k">${k}</div><div class="v">—</div><div class="d">after lock-in</div></div>`).join('');
       return;
     }
@@ -1326,7 +1425,20 @@
       <div class="bd ${worst === 'h' ? 'worst' : ''}"><div class="k">Hue</div><div class="v">${Math.abs(r.dh).toFixed(Math.abs(r.dh) < 10 ? 1 : 0)}°</div><div class="d">${hueDesc}</div></div>
       <div class="bd ${worst === 's' ? 'worst' : ''}"><div class="k">Saturation</div><div class="v">${sign(Math.round(r.ds * 100))}${pct(r.ds)}</div><div class="d">${satDesc}</div></div>
       <div class="bd ${worst === 'v' ? 'worst' : ''}"><div class="k">Brightness</div><div class="v">${sign(Math.round(r.dv * 100))}${pct(r.dv)}</div><div class="d">${valDesc}</div></div>
+      ${tempCard(t, r)}
       <div class="bd"><div class="k">${Color.METRICS[r.metric].name}</div><div class="v">${r.dE.toFixed(r.dE < 10 ? 2 : 1)}</div><div class="d">${Color.describeDeltaE(r.dE, r.metric)}</div></div>`;
+  }
+
+  function tempCard(t, r) {
+    const sh = labShift(t.lab, Color.rgbToLab(...r.grgb));
+    const w = sh.warm, mag = Math.abs(w), pos = clamp(50 + (w / 15) * 50, 2, 98);
+    const v = mag < 1 ? 'neutral' : `${w > 0 ? '+' : '−'}${mag.toFixed(1)}`;
+    let d = mag < 1 ? 'matches' : w > 0 ? 'too warm → bluer' : 'too cool → warmer';
+    if (Math.abs(sh.tint) >= 2.5) d += sh.tint > 0 ? ', bit magenta' : ', bit green';
+    return `<div class="bd temp" title="Shift along the orange–blue axis in CIE Lab (like white balance in a photo editor)">
+      <div class="k">Temperature</div><div class="v">${v}</div>
+      <div class="tbar"><span class="mid"></span><i style="left:${pos}%"></i></div>
+      <div class="d">${d}</div></div>`;
   }
 
   function renderReadouts() { $('fmtBtn').textContent = Color.FORMAT_LABELS[state.format] + ' ⇄'; }
@@ -1355,12 +1467,14 @@
       $('statBest').textContent = '%' + Math.round(Math.max(...H.map((h) => h.acc)));
     } else { $('statAvg').textContent = '–'; $('statBest').textContent = '–'; }
 
-    $('insight').textContent = insight(H);
+    const habits = findHabits(H);
+    $('habits').innerHTML = habits.map((h) => `<span class="habit" title="${h.detail}">${h.icon} ${h.label}</span>`).join('');
+    $('insight').textContent = habits.length ? `${habits[0].label}: ${habits[0].detail}. ${habits[0].tip}` : insight(H);
   }
 
   /** Look for consistent biases in the last guesses — the useful part for an artist. */
   function insight(H) {
-    if (H.length < 3) return H.length ? `${3 - H.length} more round${H.length === 2 ? '' : 's'} and I'll look for patterns in your guesses.` : '';
+    if (H.length < 4) return H.length ? `${4 - H.length} more round${H.length === 3 ? '' : 's'} and Huesight starts spotting your habits (warm or cool, light or dark…).` : '';
     const last = H.slice(-12);
     const mean = (arr) => arr.reduce((a, b) => a + b, 0) / (arr.length || 1);
     const dv = mean(last.map((h) => h.dv));
@@ -1450,6 +1564,10 @@
           const j = Color.METRICS[m].jnd;
           return `With the current formula: 1 just-noticeable difference scores <b>%${at(j)}</b>, 5 score <b>%${at(5 * j)}</b>, 10 score <b>%${at(10 * j)}</b>. Expert is for people who calibrate their screens. Applies from your next round.`;
         } },
+      { key: 'habitHints', label: 'Habit reminders',
+        help: 'A short note under the main button while you guess.',
+        options: [[true, 'On'], [false, 'Off']],
+        note: () => 'Once a habit shows up consistently (for example, running warm in 7 of your last 10 rounds), Huesight reminds you of it before you lock in, so you can correct for it.' },
     ],
     display: [
       { key: 'surround', label: 'Artwork background',
